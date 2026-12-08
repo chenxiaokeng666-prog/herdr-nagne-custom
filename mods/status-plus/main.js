@@ -8,15 +8,20 @@
 // (`grok usage --json`). Tokens and keys are never stored or logged.
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { spaces, agents, theme, run, window, keys, exec, hc, home, readTextFile, writeTextFile, shared, setShared, watchFolder, notify } from "herdr";
+import { spaces, agents, theme, run, window, keys, exec, hc, home, readTextFile, writeTextFile, shared, setShared, watchFolder, notify, settings } from "herdr";
 import * as fs from "fs/promises";
 
 // The usage endpoints are rate limited; five minutes is fresh enough for a status bar.
 const REFRESH_MS = 5 * 60 * 1000;
+// How often an answer is checked for being out of date before that: a different login, or a
+// window whose reset time has passed. The check reads local files only.
+const CHECK_MS = 30 * 1000;
 const REFRESH_SPIN_MS = 700;
-// Bump when fetchUsage starts returning different bars, so an update asks again
+// Bump when fetchUsage starts returning different windows, so an update asks again
 // instead of showing a cached answer without them until the next refresh.
-const USAGE_SHAPE = 2;
+const USAGE_SHAPE = 4;
+const HOUR = 3600 * 1000;
+const DAY = 24 * HOUR;
 const WIN = /^[A-Za-z]:/.test(home());
 const DIR = `${home()}/.config/herdr-nagne`;
 const CONFIG = `${DIR}/providers.json`;
@@ -25,9 +30,34 @@ const SESSIONS = `${DIR}/sessions`;
 const SHELL = /^(powershell|pwsh|cmd|bash|zsh|fish|sh|dash|ksh|nu)(\.exe)?$/i;
 const SCAN_MS = 30 * 1000;
 const NAMES = { claude: "Claude", codex: "Codex", grok: "Grok", openrouter: "OpenRouter" };
-// Each provider's bar in its brand color; "fg" and "muted" follow the theme, so the black brands
-// stay visible in a dark theme. providers.json can set its own: "color": "#rrggbb".
-const BRAND = { claude: "#d97757", codex: "fg", grok: "muted", openrouter: "#6467f2" };
+// Each provider's dot in its brand color: Claude clay, Codex OpenAI green, Grok xAI
+// black ("fg" follows the theme, so it stays visible in a dark one), OpenRouter indigo.
+// providers.json can set its own: "color": "#rrggbb".
+const BRAND = { claude: "#d97757", codex: "#10a37f", grok: "fg", openrouter: "#6467f2" };
+// A model with its own window (Claude's weekly_scoped limits) is named in its own color, matched
+// against the window's label.
+const MODEL_COLOR = [[/fable|mythos/i, "#7c4ddb"], [/opus/i, "#b5532f"], [/sonnet/i, "#2f6fde"], [/haiku/i, "#3fae86"]];
+// The few words the chips show, in this computer's interface language (see uiLanguage).
+const TEXT = {
+  en: {
+    labels: { "5h": "5h", wk: "wk", key: "key" },
+    left: (d) => `${d} left`,
+    used: (label, pct) => `${label}: ${pct}% used`,
+    resets: (d) => `resets in ${d}`,
+    gone: (pct) => `${pct}% of its time gone`,
+    runsOut: (d) => `At this pace it runs out in ${d}, before it resets.`,
+    click: "(click to refresh)",
+  },
+  ko: {
+    labels: { "5h": "5시간", wk: "주간", key: "키 한도" },
+    left: (d) => `${d} 후 갱신`,
+    used: (label, pct) => `${label}: ${pct}% 사용`,
+    resets: (d) => `${d} 후 갱신`,
+    gone: (pct) => `기간의 ${pct}% 경과`,
+    runsOut: (d) => `이 속도면 ${d} 뒤, 갱신 전에 소진됩니다.`,
+    click: "(클릭하면 새로 고침)",
+  },
+};
 // Without a providers.json the bar shows what it always showed.
 const DEFAULT_CONFIG = { claude: { enabled: true }, codex: { enabled: true } };
 
@@ -64,37 +94,84 @@ async function claudeLogin() {
   return readJson(`${home()}/.claude/.credentials.json`);
 }
 
+// A short fingerprint of a login, to notice that it changed. Not reversible to the token.
+function fingerprint(s) {
+  if (typeof s !== "string" || !s) return null;
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 0x01000193);
+  return (h >>> 0).toString(16);
+}
+
+// Codex numbers its windows by position, not length: with a weekly limit only, the weekly
+// window comes first. So a window is named from its length: "5h", "wk", else "3d" or "12h".
+function codexWindow(w, byPosition) {
+  const hours = Math.round(w?.limit_window_seconds / 3600);
+  const label = !(hours > 0) ? byPosition : hours === 168 ? "wk" : hours % 24 === 0 ? `${hours / 24}d` : `${hours}h`;
+  return [label, w?.used_percent, w?.reset_at * 1000, hours > 0 ? hours * HOUR : { "5h": 5 * HOUR, wk: 7 * DAY }[byPosition]];
+}
+
+// How far through its window a limit is (0..1), when its length and reset time are known.
+function elapsed(w, now) {
+  if (!Number.isFinite(w.resetsAt) || !(w.span > 0)) return null;
+  return Math.min(1, Math.max(0, 1 - (w.resetsAt - now) / w.span));
+}
+
+// When a limit runs out at the pace so far, if that is before it resets; else null. Nothing is
+// said in a window's first tenth, where a little use reads as a steep pace.
+function runsOutAt(w, now) {
+  const e = elapsed(w, now);
+  if (e === null || e < 0.1 || !(w.used > 0) || w.used >= 100) return null;
+  const at = now + ((100 - w.used) * e * w.span) / w.used;
+  return at < w.resetsAt ? at : null;
+}
+
+// The interface language of this computer: "ko" or, for every other, "en".
+async function uiLanguage() {
+  const run = (cmd, args) => exec(cmd, args).then((r) => (r?.code === 0 ? r.stdout : ""), () => "");
+  const said = WIN
+    ? await run("powershell", ["-NoProfile", "-NonInteractive", "-Command", "[Console]::Out.Write((Get-UICulture).Name)"])
+    : window()?.platform === "macos"
+      ? ((await run("defaults", ["read", "-g", "AppleLanguages"])).match(/[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]+)*/) ?? [""])[0]
+      : await run("sh", ["-lc", 'printf %s "${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}"']);
+  return /^ko(?:[-_]|$)/i.test(said.trim()) ? "ko" : "en";
+}
+
 // Each HTTP provider: how to build the request, and how to read the answer into
-// { windows: [{ label, used (0-100), resetsAt (ms, optional) }], note (optional text) }.
+// { windows: [{ label, used (0-100), resetsAt (ms, optional), span (the window's length in ms,
+// optional) }], note (optional text) }.
+// `login` fingerprints the login kept in a file (null when there is none to read), so usage
+// is asked again when the CLI signs in as someone else.
 const PROVIDERS = {
   claude: {
     url: "https://api.anthropic.com/api/oauth/usage",
+    login: async () => fingerprint((await claudeLogin())?.claudeAiOauth?.accessToken),
     async headers() {
       const token = (await claudeLogin())?.claudeAiOauth?.accessToken;
       return token && { Authorization: `Bearer ${token}`, "anthropic-beta": "oauth-2025-04-20" };
     },
     windows: (d) => [
-      ["5h", d.five_hour?.utilization, Date.parse(d.five_hour?.resets_at)],
-      ["wk", d.seven_day?.utilization, Date.parse(d.seven_day?.resets_at)],
+      ["5h", d.five_hour?.utilization, Date.parse(d.five_hour?.resets_at), 5 * HOUR],
+      ["wk", d.seven_day?.utilization, Date.parse(d.seven_day?.resets_at), 7 * DAY],
       // A model with its own weekly limit (e.g. Fable) comes as a "weekly_scoped" entry in
-      // `limits`; each one gets a bar after wk, labeled with the model's name.
+      // `limits`; each one gets a window after wk, labeled with the model's name.
       ...(Array.isArray(d.limits) ? d.limits : [])
         .filter((l) => l?.kind === "weekly_scoped" && l.scope?.model?.display_name)
-        .map((l) => [l.scope.model.display_name, l.percent, Date.parse(l.resets_at)]),
+        .map((l) => [l.scope.model.display_name, l.percent, Date.parse(l.resets_at), 7 * DAY]),
     ],
   },
   codex: {
     url: "https://chatgpt.com/backend-api/wham/usage",
+    login: async () => {
+      const t = (await readJson(`${home()}/.codex/auth.json`))?.tokens;
+      return fingerprint(t?.account_id || t?.access_token);
+    },
     async headers() {
       const t = (await readJson(`${home()}/.codex/auth.json`))?.tokens;
       return t?.access_token && { Authorization: `Bearer ${t.access_token}`, "ChatGPT-Account-Id": t.account_id ?? "" };
     },
-    windows: (d) => [
-      ["5h", d.rate_limit?.primary_window?.used_percent, d.rate_limit?.primary_window?.reset_at * 1000],
-      ["wk", d.rate_limit?.secondary_window?.used_percent, d.rate_limit?.secondary_window?.reset_at * 1000],
-    ],
+    windows: (d) => [codexWindow(d.rate_limit?.primary_window, "5h"), codexWindow(d.rate_limit?.secondary_window, "wk")],
   },
-  // OpenRouter credits for the key: a bar when the key has a limit, else the amount spent.
+  // OpenRouter credits for the key: the share used when the key has a limit, else the amount spent.
   openrouter: {
     url: "https://openrouter.ai/api/v1/key",
     async headers(cfg) {
@@ -138,7 +215,7 @@ async function fetchUsage(key, cfg) {
   const d = await res.json();
   const windows = p.windows(d)
     .filter(([, used]) => typeof used === "number")
-    .map(([label, used, resetsAt]) => ({ label, used, resetsAt }));
+    .map(([label, used, resetsAt, span]) => ({ label, used, resetsAt, span }));
   return { windows, note: p.note?.(d) ?? null };
 }
 
@@ -171,8 +248,17 @@ function untilText(ms) {
 export default class StatusPlus extends View {
   init(_props, cx) {
     this.usage = {};
+    this.loading = {};
+    this.tried = {};
+    this.lang = shared("status-plus.lang") === "ko" ? "ko" : "en";
+    cx.spawn(async (cx) => {
+      const lang = await uiLanguage();
+      if (lang !== shared("status-plus.lang")) setShared("status-plus.lang", lang);
+      this.lang = lang;
+      cx.notify();
+    });
     this.refresh(cx);
-    cx.timer.every(REFRESH_MS, (cx) => this.refresh(cx));
+    cx.timer.every(CHECK_MS, (cx) => this.refresh(cx));
     // A change to providers.json (by hand or from the Providers window) shows at once. The
     // Providers window drops a provider's cached usage when its login changes, so it is asked again.
     cx.spawn(async (cx) => {
@@ -195,8 +281,9 @@ export default class StatusPlus extends View {
 
   // The last good answer is kept in shared (persisted) state: a mod reload or app restart
   // reuses it instead of calling again (the Claude endpoint answers 429 to rapid calls),
-  // and a failed call keeps showing it, marked stale in the tooltip. A click forces a call.
-  // providers.json is read on every refresh.
+  // and a failed call keeps showing it, marked stale in the tooltip. It is asked again after
+  // REFRESH_MS, and sooner when it can no longer be right: the CLI signed in as someone else,
+  // or one of its windows has reset. A click forces a call. providers.json is read on every refresh.
   refresh(cx, force = false) {
     if (force) {
       if (this.refreshing) return;
@@ -224,30 +311,46 @@ export default class StatusPlus extends View {
   }
 
   load(cx, key, cfg, force) {
-    const cacheKey = `status-plus.usage.${key}`;
-    const cached = shared(cacheKey);
-    if (!force && cached?.at && cached.shape === USAGE_SHAPE && Date.now() - cached.at < REFRESH_MS - 30000) {
-      this.usage[key] = cached;
-      cx.notify();
-      return;
-    }
-    // After a 429 the vendor names a wait; calling sooner (even by click) only extends it.
-    const blockedUntil = shared(`status-plus.blocked.${key}`) ?? 0;
-    if (Date.now() < blockedUntil) {
-      const wait = `rate limited, retry in ${untilText(blockedUntil)}`;
-      this.usage[key] = cached?.windows ? { ...cached, stale: wait } : { error: wait };
-      cx.notify();
-      return;
-    }
-    this.pending = (this.pending ?? 0) + 1;
+    if (this.loading[key]) return;
+    this.loading[key] = true;
     cx.spawn(async (cx) => {
-      let r;
-      try { r = await fetchUsage(key, cfg); } catch (e) { r = { error: String(e?.message ?? e) }; }
-      this.pending -= 1;
-      if (!r.error) setShared(cacheKey, { ...r, at: Date.now(), shape: USAGE_SHAPE });
-      if (r.error === "HTTP 429") setShared(`status-plus.blocked.${key}`, Date.now() + Math.max(r.retryAfter, 60) * 1000);
-      this.usage[key] = r.error && cached?.windows ? { ...cached, stale: r.error } : r;
-      cx.notify();
+      try {
+        const cacheKey = `status-plus.usage.${key}`;
+        const cached = shared(cacheKey);
+        const login = (await PROVIDERS[key]?.login?.().catch(() => null)) ?? null;
+        // Another login's numbers are never shown, not even as a stale answer.
+        const mine = cached?.at && cached.shape === USAGE_SHAPE && (cached.login ?? null) === login ? cached : null;
+        const now = Date.now();
+        const reset = (w) => Number.isFinite(w.resetsAt) && w.resetsAt <= now;
+        if (!force && mine && now - mine.at < REFRESH_MS && !mine.windows.some(reset)) {
+          this.usage[key] = mine;
+          return;
+        }
+        // A call is not repeated on every check: the next try waits out REFRESH_MS, unless the
+        // login changed, a window reset since that call, or the user clicked.
+        const last = this.tried[key];
+        const resetSince = last && mine?.windows.some((w) => reset(w) && w.resetsAt > last.at);
+        if (!force && last && last.login === login && now - last.at < REFRESH_MS && !resetSince) return;
+        // After a 429 the vendor names a wait; calling sooner (even by click) only extends it.
+        const blockedUntil = shared(`status-plus.blocked.${key}`) ?? 0;
+        if (now < blockedUntil) {
+          const wait = `rate limited, retry in ${untilText(blockedUntil)}`;
+          this.usage[key] = mine?.windows ? { ...mine, stale: wait } : { error: wait };
+          return;
+        }
+        this.tried[key] = { at: now, login };
+        this.pending = (this.pending ?? 0) + 1;
+        cx.notify();
+        let r;
+        try { r = await fetchUsage(key, cfg); } catch (e) { r = { error: String(e?.message ?? e) }; }
+        this.pending -= 1;
+        if (!r.error) setShared(cacheKey, { ...r, at: Date.now(), shape: USAGE_SHAPE, login });
+        if (r.error === "HTTP 429") setShared(`status-plus.blocked.${key}`, Date.now() + Math.max(r.retryAfter, 60) * 1000);
+        this.usage[key] = r.error && mine?.windows ? { ...mine, stale: r.error } : r;
+      } finally {
+        this.loading[key] = false;
+        cx.notify();
+      }
     });
   }
 
@@ -340,13 +443,19 @@ export default class StatusPlus extends View {
     return key ? `${key}  commands` : "commands";
   }
 
+  // One provider's chip: a dot in its color, its name, then each window as a label and the share
+  // used. A model's own window is named in the model's color. The number turns yellow from 80%
+  // and red and bold from 90%. Numbers and reset times are in the terminal's font (settings.json
+  // "font"): fixed-width digits do not shift as they change. How fast the window is
+  // being used is in the tooltip.
   quota(t, key, name, cfg) {
     const u = this.usage[key];
-    const BAR = 32;
+    const mono = settings().font_family;
+    const figure = () => typeof mono === "string" && mono ? div().font_family(mono) : div();
     const own = /^#[0-9a-f]{6}$/i.test(cfg?.color ?? "") ? cfg.color : BRAND[key] ?? "fg";
     const brand = own === "fg" ? t.foreground : own === "muted" ? t.muted : own;
-
-    const fill = (used) => used >= 90 ? t.ansi1 : used >= 80 ? t.ansi3 : brand;
+    const tint = (label) => MODEL_COLOR.find(([re]) => re.test(label))?.[1] ?? t.foreground;
+    const level = (used) => used >= 90 ? t.ansi1 : used >= 80 ? t.ansi3 : t.foreground;
     let body, tip;
     if (!u) {
       body = [div().text_color(t.foreground).child("…")];
@@ -355,25 +464,36 @@ export default class StatusPlus extends View {
       body = [div().text_color(t.foreground).child("—")];
       tip = `${name}: ${u.error} (click to retry)`;
     } else {
+      const now = Date.now();
+      const say = TEXT[this.lang] ?? TEXT.en;
+      const labelOf = (w) => say.labels[w.label] ?? w.label;
+      const pct = (w) => Math.min(100, Math.max(0, Math.round(w.used)));
       body = u.windows.map((w) => {
-        const used = Math.min(100, Math.max(0, Math.round(w.used)));
-        return h_flex().gap(5).items_center()
-          .child(div().text_color(t.foreground).child(({ "5h": "5시간", wk: "주간", key: "키 한도" })[w.label] ?? w.label))
-          .child(div().w(BAR).h(7).rounded(4).bg(t.border).overflow_hidden()
-            .child(div().h(7).rounded(4).w(Math.max(used > 0 ? 3 : 0, Math.round((BAR * used) / 100))).bg(fill(used))))
-          .child(div().text_color(t.foreground).child(`${used}%`))
-          .when(w.label === "wk" && Number.isFinite(w.resetsAt), (el) => el.child(div().text_color(t.foreground).child(`${untilText(w.resetsAt)} 후 갱신`)));
+        const used = pct(w);
+        return h_flex().gap(4).items_baseline()
+          .child(div().text_color(tint(w.label)).child(labelOf(w)))
+          .child(figure().text_color(level(used)).when(used >= 90, (el) => el.font_semibold()).child(`${used}%`))
+          .when(w.label === "wk" && Number.isFinite(w.resetsAt), (el) => el.child(figure().text_color(t.foreground).child(say.left(untilText(w.resetsAt)))));
       });
       if (u.note) body.push(div().text_color(t.foreground).child(u.note));
-      const resets = u.windows.filter((w) => w.label === "wk" && Number.isFinite(w.resetsAt)).map((w) => `${w.label} resets in ${untilText(w.resetsAt)}`);
-      tip = [u.info ?? `${name} used`, ...resets].join(" · ") + " (click to refresh)";
+      // The tooltip says each window in full: used, when it resets, how much of its time is gone,
+      // and when it would run out if that is before the reset.
+      const lines = u.windows.map((w) => {
+        const e = elapsed(w, now);
+        const out = runsOutAt(w, now);
+        const facts = [say.used(labelOf(w), pct(w)), Number.isFinite(w.resetsAt) && say.resets(untilText(w.resetsAt)), e !== null && say.gone(Math.round(e * 100))].filter(Boolean).join(", ");
+        return out ? `${facts}. ${say.runsOut(untilText(out))}` : facts;
+      });
+      tip = [u.info ?? name, ...lines, say.click].join("\n");
       if (u.stale) tip = `${tip}\nAs of ${new Date(u.at).toTimeString().slice(0, 5)}; latest check failed: ${u.stale}`;
     }
     // A chip per provider so the two read as separate groups.
     return h_flex().id(`quota-${key}`).gap(6).items_center().px(5).py(1).rounded(5)
       .bg(t.hover).border_1().border_color(t.border).tooltip(tip)
       .on_click((_e, cx) => this.refresh(cx, true))
-      .child(div().text_color(t.foreground).child(name))
+      .child(h_flex().gap(5).items_center()
+        .child(div().size(7).rounded(4).flex_none().bg(brand))
+        .child(div().text_color(t.foreground).child(name)))
       .children(body);
   }
 

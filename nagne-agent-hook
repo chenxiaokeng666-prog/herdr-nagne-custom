@@ -1,0 +1,205 @@
+#!/usr/bin/env node
+// nagne-agent-hook — Claude Code hook for two things herdr cannot see from the terminal:
+//   - the subagents Claude runs inside its own process (the Agent tool): they have no terminal,
+//     so the Agents list shows them only if Claude says they started and stopped;
+//   - why an agent needs you: which tool asks for permission, that it asked a question.
+// Events: SubagentStart, SubagentStop, Stop, SessionStart, SessionEnd, PermissionRequest,
+// PreToolUse (AskUserQuestion, ExitPlanMode) and Elicitation.
+// One line per event goes to ~/.config/herdr-nagne/agents/<core id>/<terminal>.jsonl, which the
+// agent-folders mod reads:
+//   {"e":"sub+","id","type","at"}   a subagent started
+//   {"e":"sub-","id","at"}          it stopped
+//   {"e":"snap","subs":[…],"at"}    Claude's own list of subagents still running when a turn ends
+//   {"e":"ask","why","what","at"}   what the agent is waiting on you for
+// What is kept is a name, never content: a subagent's type and Claude's short description of its
+// task, a tool's name with the program or file it names (no arguments, where tokens and passwords
+// are), a question's short header. The file stays on this computer, readable by you only.
+// Only the session you type into counts: a `claude -p` started inside it shares the terminal and
+// would otherwise clear its list. Prints nothing and always exits 0: it never gets in the
+// session's way. Register it with "async": true.
+"use strict";
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const { spawnSync } = require("child_process");
+
+const MAX_LINES = 200;
+// Hooks run side by side, so a stop can be written just before its own start.
+const REORDER_MS = 5000;
+
+// One line of plain text, cut to n characters.
+const short = (s, n) => {
+  const t = String(s ?? "").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
+  return t.length > n ? `${t.slice(0, n - 1)}…` : t;
+};
+
+// What a tool is about, by name only: "Bash: npm", "Edit: config.json", "WebFetch: example.com".
+function toolSummary(name, input) {
+  const i = input && typeof input === "object" ? input : {};
+  const file = i.file_path || i.notebook_path || i.path;
+  let about = "";
+  if (typeof i.command === "string") {
+    // The program: the first word that is not a VAR=value prefix, without its folder. A word
+    // that is quoted or otherwise not a plain path is left out rather than guessed at.
+    const word = i.command.trim().split(/\s+/).find((w) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(w)) ?? "";
+    const program = /^[\w.@+~:\\/-]+$/.test(word) ? word.split(/[\\/]/).pop() : "";
+    if (/^[\w.@+-]{1,40}$/.test(program)) about = program;
+  } else if (typeof file === "string") {
+    about = path.basename(file);
+  } else if (typeof i.url === "string") {
+    try { about = new URL(i.url).hostname; } catch { /* not a URL */ }
+  }
+  return short(about ? `${name}: ${about}` : name, 80);
+}
+
+// The subagents a file's lines leave running (`sure`: named by Claude's own turn-end list), the
+// ones a stop was written for, and the last thing asked. A line that is not one of the hook's
+// own shapes is skipped.
+function fold(text) {
+  const subs = new Map();
+  const stopped = new Map();
+  let ask = null;
+  for (const row of text.split(/\r?\n/)) {
+    let j;
+    try { j = JSON.parse(row); } catch { continue; }
+    if (!j || typeof j !== "object") continue;
+    if (j.e === "snap") {
+      subs.clear();
+      for (const s of Array.isArray(j.subs) ? j.subs : []) if (s && typeof s.id === "string") subs.set(s.id, { ...s, sure: true });
+    } else if (j.e === "sub+" && typeof j.id === "string") {
+      if (!(j.at - stopped.get(j.id) < REORDER_MS)) subs.set(j.id, { id: j.id, type: j.type, at: j.at });
+    } else if (j.e === "sub-" && typeof j.id === "string") {
+      subs.delete(j.id);
+      stopped.set(j.id, j.at);
+    } else if (j.e === "ask") ask = j;
+  }
+  return { subs, ask, stopped };
+}
+
+// herdr-core's id: terminal addresses are per core (two cores on one computer both have a t1).
+function coreId() {
+  const local = path.join(process.env.LOCALAPPDATA || "", "Programs", "herdr-core", "hc.exe");
+  for (const hc of ["hc", local]) {
+    const r = spawnSync(hc, ["server", "status", "--json"], { encoding: "utf8", timeout: 5000, windowsHide: true });
+    try {
+      const id = JSON.parse(r.stdout).core.id;
+      if (/^[0-9a-f]{8,64}$/.test(id)) return id;
+    } catch { /* try the next one */ }
+  }
+  return null;
+}
+
+// One writer at a time per file: an append must not land between a rewrite's read and its
+// rename. The lock is a folder; one left by a killed hook is taken over after five seconds (the
+// work under it takes milliseconds). `work` is told whether the lock is its own: without it,
+// after three seconds of waiting, it may add a line but not rewrite the file, and it leaves the
+// lock to whoever holds it.
+function locked(file, work) {
+  const lock = `${file}.lock`;
+  const wait = new Int32Array(new SharedArrayBuffer(4));
+  let mine = false;
+  for (let i = 0; i < 60 && !mine; i++) {
+    try { fs.mkdirSync(lock); mine = true; } catch {
+      try { if (Date.now() - fs.statSync(lock).mtimeMs > 5000) fs.rmdirSync(lock); } catch { /* gone already */ }
+      Atomics.wait(wait, 0, 0, 50);
+    }
+  }
+  try { work(mine); } finally {
+    if (mine) try { fs.rmdirSync(lock); } catch { /* taken over as stale */ }
+  }
+}
+
+function main() {
+  const terminal = process.env.HC_TERMINAL_ID || "";
+  if (!/^t[0-9a-z]+$/.test(terminal)) return;
+  if ((process.env.CLAUDE_CODE_ENTRYPOINT || "cli") !== "cli") return;
+  let d;
+  try { d = JSON.parse(fs.readFileSync(0, "utf8")); } catch { return; }
+  // Grok reads Claude's hooks too; only Claude's own sessions (transcripts under .claude) count.
+  if (!/\.claude[\\/]/.test(String(d.transcript_path))) return;
+  const at = Date.now();
+  const id = typeof d.agent_id === "string" && /^[\w-]{1,80}$/.test(d.agent_id) ? d.agent_id : null;
+
+  // What this event adds: a line, a rewrite of the whole file (`all`), or nothing.
+  let line = null;
+  let all = null;
+  switch (d.hook_event_name) {
+    case "SubagentStart":
+      if (id && d.agent_type) line = { e: "sub+", id, type: short(d.agent_type, 40), at };
+      break;
+    case "SubagentStop":
+      // Claude's own helpers (prompt suggestions, /btw) stop with an empty type and never started here.
+      if (id && d.agent_type) line = { e: "sub-", id, at };
+      break;
+    case "Stop":
+      // A turn ended, so only background subagents can still run, and Claude lists them.
+      // One whose stop is already in the file ended after the list was made: hooks run side by
+      // side, so this rewrite can come after that stop.
+      if (Array.isArray(d.background_tasks)) all = (old) => {
+        const live = (b) => b?.type === "subagent" && typeof b.id === "string" && /^[\w-]{1,80}$/.test(b.id) && (old.subs.has(b.id) || !old.stopped.has(b.id));
+        const subs = d.background_tasks.filter(live).map((b) => ({
+          id: b.id, type: short(b.agent_type || old.subs.get(b.id)?.type || "subagent", 40), desc: short(b.description, 60), at: old.subs.get(b.id)?.at ?? at,
+        }));
+        return subs.length ? [{ e: "snap", subs, at }] : [];
+      };
+      break;
+    case "SessionStart":
+      // A new or resumed session has nothing running; after a compaction the session goes on.
+      if (["startup", "resume", "clear"].includes(d.source)) all = () => [];
+      break;
+    case "SessionEnd":
+      all = () => [];
+      break;
+    case "PermissionRequest":
+      line = { e: "ask", why: "permission", what: toolSummary(short(d.tool_name, 40), d.tool_input), at };
+      break;
+    case "PreToolUse":
+      if (d.tool_name === "AskUserQuestion") line = { e: "ask", why: "question", what: short(d.tool_input?.questions?.[0]?.header, 24), at };
+      else if (d.tool_name === "ExitPlanMode") line = { e: "ask", why: "plan", what: "", at };
+      break;
+    case "Elicitation":
+      line = { e: "ask", why: "form", what: short(d.mcp_server_name, 40), at };
+      break;
+    default:
+  }
+  if (!line && !all) return;
+
+  const core = coreId();
+  if (!core) return;
+  const dir = path.join(os.homedir(), ".config", "herdr-nagne", "agents", core);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const file = path.join(dir, `${terminal}.jsonl`);
+  locked(file, (mine) => {
+    let old = "";
+    try { old = fs.readFileSync(file, "utf8"); } catch { /* first event in this terminal */ }
+    if (line && (!mine || old.split("\n").length <= MAX_LINES)) {
+      fs.appendFileSync(file, `${JSON.stringify(line)}\n`, { mode: 0o600 });
+      return;
+    }
+    if (!mine) return;
+    // Rewrite: a turn or session boundary, or a file grown long in a session that never ends
+    // a turn. The long file is folded to what it says now (the subagents Claude's list named
+    // stay a list, the others stay starts), then the new line follows.
+    const state = fold(old);
+    const running = [...state.subs.values()];
+    const listed = running.filter((s) => s.sure).map(({ sure, ...s }) => s);
+    const rows = all ? all(state) : [
+      ...(listed.length ? [{ e: "snap", subs: listed, at }] : []),
+      ...running.filter((s) => !s.sure).map((s) => ({ e: "sub+", id: s.id, type: s.type, at: s.at })),
+      ...(state.ask ? [state.ask] : []),
+      line,
+    ];
+    const tmp = `${file}.${process.pid}.tmp`;
+    try {
+      fs.writeFileSync(tmp, rows.map((r) => `${JSON.stringify(r)}\n`).join(""), { mode: 0o600 });
+      fs.renameSync(tmp, file);
+    } catch {
+      try { fs.unlinkSync(tmp); } catch { /* nothing was written */ }
+      // The reader held the file open (Windows): keep the new line at least.
+      if (line) fs.appendFileSync(file, `${JSON.stringify(line)}\n`, { mode: 0o600 });
+    }
+  });
+}
+
+try { main(); } catch { /* never in the session's way */ }
+process.exit(0);

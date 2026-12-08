@@ -5,7 +5,7 @@ A layout, eight mods and a tiny launcher for [herdr](https://github.com/herdrdev
 
 [한국어 README](README.ko.md) · [Project map](MAP.md): every file, where it installs, how the pieces connect · [Releases](https://github.com/ggleebwg-stack/herdr-nagne-custom/releases): what changed in each version
 
-![The supervisor layout: an agent that started two read-only workers on the left, the live worker column on the right, the Agents list with its states at the bottom left, the status bar with usage bars](docs/supervisor.png)
+![The supervisor layout: an agent that started two read-only workers on the left, the live worker column on the right, the Agents list with its states at the bottom left, the status bar with each provider's usage](docs/supervisor.png)
 
 *Demo projects. The agents and workers here are stand-ins that report their state to herdr the way Claude Code, Codex and Hermes do, so no real session or account shows.*
 
@@ -37,13 +37,17 @@ The `supervisor` layout is herdr's main layout plus a column on the right for **
 
 The `agent-folders` mod groups the Agents list into colored folders, with drag and drop and rules. Each state reads apart: **Needs you**, **Done** (finished, not looked at yet), **Working**, and dimmed idle agents, with counts beside the title. Workers show under the agent that started them.
 
+So do the **subagents Claude Code runs inside itself** (its Agent tool). They have no terminal, so herdr cannot see them; the kit's Claude Code hook reports them, and each shows as a row with its type, Claude's short description of the task and how long it has run, until it stops. Under an agent that **needs you**, a line says why before you open it: `Permission · Bash: npm`, `Question · Database`, `Plan to approve`. Only names are kept, never a command's arguments or a question's text. Install the hook with `--claude-hooks`.
+
+<img src="docs/agent-subagents.png" width="268" alt="Agents list: a Claude agent that needs you with the line Permission · Bash: npm under it, and a working Claude agent with two subagent rows, Explore · Sync code and Plan · Offline cache">
+
 **Hermes** shows up too. [Hermes Agent](https://github.com/NousResearch/hermes-agent) doesn't tell herdr what it is doing, so the kit ships a Hermes plugin, `herdr-status`, that reports working, waiting on you (an approval or a question) and done. Install it with `--hermes-status`.
 
 ### Status bar: usage, Resume, Workers
 
-![Status bar: a Resume chip with its x, Claude and Codex usage bars, the Workers 2 toggle](docs/status-bar.png)
+![Status bar: a Resume chip with its x, Claude and Codex usage, the Workers 2 toggle](docs/status-bar.png)
 
-The `status-plus` mod adds a **usage chip per provider**. Claude and Codex show 5-hour and weekly bars (Claude adds one for each model with its own weekly limit, such as Fable), OpenRouter shows the key's credit, and Grok shows what its CLI reports. Each bar is in its provider's color (Claude orange, Codex black, or white in a dark theme, Grok gray, OpenRouter indigo) and turns red from 90%; the number turns yellow from 80% and red from 90%. Each also shows when it resets. The **Resume N agents** chip appears after a reboot ([below](#resume-after-a-reboot)); its **×** dismisses them all.
+The `status-plus` mod adds a **usage chip per provider**: a dot in the provider's color (Claude clay, Codex green, Grok black, or white in a dark theme, OpenRouter indigo), its name, then each limit as a label and the share used. Claude and Codex show the 5-hour and weekly limits (Claude adds one for each model with its own weekly limit, such as Fable, named in the model's color), OpenRouter shows the key's credit, and Grok shows what its CLI reports. Codex's limits are named from their length, so an account with a weekly limit only shows one weekly number. A number turns yellow from 80% and red and bold from 90%, and the weekly one shows when it resets. Numbers and reset times are in the terminal's font (`"font"` in herdr's `settings.json`), so the digits keep their width as they change. Hover a chip for the pace: how much of each window's time is gone, and when it would run out if that is before the reset. The labels follow the computer's display language (English, Korean). Usage is asked again every five minutes, and within 30 seconds after a CLI signs in as someone else or a limit resets. The **Resume N agents** chip appears after a reboot ([below](#resume-after-a-reboot)); its **×** dismisses them all.
 
 ### Providers window
 
@@ -87,18 +91,18 @@ The `projects` mod lists your project folders in the sidebar, newest first. Clic
 1. Download the installer for your OS from **[herdr.dev](https://herdr.dev)** and run it. The app installs **herdr-core** (`hc`) with it and keeps both up to date.
 2. Open a **new** terminal and check that both are on your PATH:
    ```bash
-   herdr-app --version   # tested with 0.1.16
-   hc --version          # tested with 0.1.21
+   herdr-app --version   # tested with 0.1.20
+   hc --version          # tested with 0.1.23
    ```
 
 ### 2. Tools the kit uses
 
 | Tool | Needed for | Install |
 |---|---|---|
-| Node.js 18+ | the installer (`npx`), the Codex CLI | [nodejs.org](https://nodejs.org) |
+| Node.js 18+ | the installer (`npx`), the agent hook, the Codex CLI | [nodejs.org](https://nodejs.org) |
 | bash | `hw`, the session hook | Windows: [Git for Windows](https://git-scm.com/download/win) (Git Bash). macOS/Linux: built in |
-| Claude Code | `explore` workers, the Claude usage bar, the Skills panel | [docs.claude.com/claude-code](https://docs.claude.com/en/docs/claude-code/setup). Run `claude` once and log in |
-| Codex CLI | `spec-check` and `astra-review` workers, the Codex usage bar | `npm install -g @openai/codex`, then `codex login` |
+| Claude Code | `explore` workers, Claude's usage, the Skills panel | [docs.claude.com/claude-code](https://docs.claude.com/en/docs/claude-code/setup). Run `claude` once and log in |
+| Codex CLI | `spec-check` and `astra-review` workers, Codex's usage | `npm install -g @openai/codex`, then `codex login` |
 | Grok CLI | `grok-explore` workers, the Grok chip | `curl -fsSL https://x.ai/cli/install.sh \| bash` (Git Bash on Windows), then `grok login` |
 | opencode | `openrouter-explore` workers | `npm install -g @opencode/cli` |
 | Tailscale | other computers (optional) | [tailscale.com/download](https://tailscale.com/download) on both computers, same account |
@@ -119,7 +123,7 @@ npx github:ggleebwg-stack/herdr-nagne-custom --projects-root ~/Code --keys --cla
 |---|---|
 | `--projects-root <dir>` | sets the Projects list's folder in the supervisor layout. Without it, an update keeps the folder you set before; a fresh install uses `~/Projects` and warns if it doesn't exist |
 | `--keys` | adds the bindings in `keys.snippet.json` to `~/.config/herdr-app/keys.json`. On Windows it also binds Ctrl+V to image paste in `~/.claude/keybindings.json`: Claude Code there pastes images with Alt+V, so Ctrl+V with an image copied did nothing. A key you already bound to something else is kept and listed |
-| `--claude-hooks` | appends the resume hook to SessionStart and SessionEnd in `~/.claude/settings.json`, once; your other hooks stay |
+| `--claude-hooks` | adds the kit's Claude Code hooks to `~/.claude/settings.json`, each once: the resume hook (SessionStart, SessionEnd) and the agent hook that reports subagents and why an agent waits (SessionStart, SessionEnd, SubagentStart, SubagentStop, Stop, PermissionRequest, PreToolUse for questions and plans, Elicitation). Your other hooks stay |
 | `--codex-rules` | adds [`codex.rules`](codex.rules) as `~/.codex/rules/herdr-nagne.rules`, so **Codex as the supervisor** can start workers. Codex's sandbox can't reach herdr-core; the rules let only `hw` and `hc ls`/`get`/`wait`/`read` run outside it. Your other Codex rules stay |
 | `--history-mb <MB>` | sets how much history herdr-core keeps per terminal (`history_mb` in its `config.toml`, 1 to 500); the [Full history](#full-history) window shows it. Without it the file is left as it is |
 | `--hermes-status` | copies [`hermes/herdr-status`](hermes/herdr-status) into Hermes' plugins folder (`%LOCALAPPDATA%\hermes\plugins`, or `~/.hermes/plugins`) and runs `hermes plugins enable herdr-status`. Restart running Hermes sessions to load it |
@@ -135,7 +139,7 @@ The installer copies:
 | `mods/*` (8 mods) | `~/.config/herdr-app/mods/` |
 | `layouts/supervisor.json` | `~/.config/herdr-app/layouts/` |
 | `templates/*.md` | `%APPDATA%\herdr-core\templates\` on Windows, `~/.config/herdr-core/templates/` elsewhere |
-| `hw`, `nagne-session-hook`, `herdr-link` | `~/.local/bin/`. Make sure `~/.local/bin` is on your PATH |
+| `hw`, `nagne-session-hook`, `nagne-agent-hook`, `herdr-link` | `~/.local/bin/`. Make sure `~/.local/bin` is on your PATH |
 | `providers.example.json` | `~/.config/herdr-nagne/providers.json`, only if you don't have one yet |
 
 It never touches herdr's `settings.json` or an existing `providers.json`, and edits `keys.json` and `~/.claude/settings.json` only when you pass `--keys` or `--claude-hooks`.
@@ -145,7 +149,7 @@ It never touches herdr's `settings.json` or an existing `providers.json`, and ed
 1. **Keys** (done by `--keys`): copy the entries in [`keys.snippet.json`](keys.snippet.json) into `~/.config/herdr-app/keys.json` (merge `global` with your existing `global`, and add the `layout:supervisor` section).
 2. **Projects folder** (done by `--projects-root`): in `~/.config/herdr-app/layouts/supervisor.json`, find `"mod": "projects"` and set `"root"`. The default is `"~/Projects"`. On Windows, write a path like `"D:\\Code"` with doubled backslashes.
 3. **Layout**: press `Ctrl+Shift+L` (`Cmd+Shift+L` on macOS) until the **supervisor** layout shows, or run `herdr-app do layout.switch '{"name":"supervisor"}'`.
-4. **Resume after a reboot** (optional, done by `--claude-hooks`): add the two hooks in [`claude-hooks.snippet.json`](claude-hooks.snippet.json) to `~/.claude/settings.json` (see [Resume after a reboot](#resume-after-a-reboot)).
+4. **Claude Code hooks** (optional, done by `--claude-hooks`): add the hooks in [`claude-hooks.snippet.json`](claude-hooks.snippet.json) to `~/.claude/settings.json`. `nagne-session-hook` is for [Resume after a reboot](#resume-after-a-reboot); `nagne-agent-hook` shows Claude Code's subagents and why an agent waits in the Agents list. Claude Code picks them up without a restart.
 5. **Providers**: press `Ctrl+Shift+U` (or the gear next to the usage chips), switch providers on or off, and sign in where needed (see [Providers](#providers)).
 6. Optional settings in `~/.config/herdr-app/settings.json`, such as a terminal font (`"font": "D2Coding"`) or where herdr puts worktrees (`"worktrees": { "directory": "D:\\Code\\.worktrees" }`). The Projects list skips dot-folders, so a `.worktrees` folder inside your projects root stays out of it.
 
@@ -158,7 +162,7 @@ It never touches herdr's `settings.json` or an existing `providers.json`, and ed
 ### Update and uninstall
 
 - **Update**: run the same `npx` line again; it fetches the newest version each time. Files that did not change are left alone, and the ones it replaces go to `~/.herdr-config-backup/<time>/`. It prints what changed, for example `Updated from 0.3.0 to 0.3.1: skills, explore.md`, or `Already up to date`. Your projects folder, `providers.json`, key bindings and hooks are kept. A template or mod you edited in place is replaced like any other changed file (your copy is in the backup); to keep your own template, save it under another name.
-- **Uninstall**: switch back to the `main` layout (`Ctrl+Shift+L`), then move these out of `~/.config/herdr-app/`: `mods/workers`, `mods/projects`, `mods/status-plus`, `mods/providers`, `mods/resume`, `mods/skills`, `mods/agent-folders`, `mods/scrollback` and `layouts/supervisor.json`. Then remove the keys you added. If the window ever looks broken, `Ctrl+Alt+Shift+Esc` resets it to herdr's default layout.
+- **Uninstall**: switch back to the `main` layout (`Ctrl+Shift+L`), then move these out of `~/.config/herdr-app/`: `mods/workers`, `mods/projects`, `mods/status-plus`, `mods/providers`, `mods/resume`, `mods/skills`, `mods/agent-folders`, `mods/scrollback` and `layouts/supervisor.json`. Then remove the keys you added, and the `nagne-session-hook` and `nagne-agent-hook` entries from `~/.claude/settings.json`. If the window ever looks broken, `Ctrl+Alt+Shift+Esc` resets it to herdr's default layout.
 
 ### Troubleshooting
 
@@ -244,14 +248,14 @@ The file keeps one provider per line, so it stays easy to edit by hand too:
 }
 ```
 
-Add `"color": "#rrggbb"` to a provider to paint its usage bars in another color.
+Add `"color": "#rrggbb"` to a provider to give its dot another color.
 
 | Provider | Status bar | Login it uses | Worker template |
 |---|---|---|---|
-| Claude | 5h and weekly bars, plus a bar per model with its own weekly limit (e.g. `Fable`) | Claude Code's login (`claude`) | `explore` |
-| Codex | 5h and weekly bars | Codex CLI's login (`codex login`) | `spec-check`, `astra-review` |
+| Claude | 5-hour and weekly use, plus one number per model with its own weekly limit (e.g. `Fable`) | Claude Code's login (`claude`) | `explore` |
+| Codex | 5-hour and weekly use, whichever the account has | Codex CLI's login (`codex login`) | `spec-check`, `astra-review` |
 | Grok | the plan's usage when `grok usage` can report it. Otherwise the chip says `/usage`: Grok then shows plan usage only inside grok | Grok CLI's login (`grok login`) | `grok-explore` (`--permission-mode plan`) |
-| OpenRouter | the key's credit: a bar and `$ left` when the key has a limit, else `$ used` | status bar: the file named by `keyFile`, else the variable named by `keyEnv`. Workers: opencode's own login (`opencode auth login openrouter`) | `openrouter-explore` (opencode, plan agent), model from `OPENROUTER_MODEL` or the window's Worker model, e.g. `qwen/qwen3-coder` |
+| OpenRouter | the key's credit: the share used and `$ left` when the key has a limit, else `$ used` | status bar: the file named by `keyFile`, else the variable named by `keyEnv`. Workers: opencode's own login (`opencode auth login openrouter`) | `openrouter-explore` (opencode, plan agent), model from `OPENROUTER_MODEL` or the window's Worker model, e.g. `qwen/qwen3-coder` |
 
 Keys are read when needed, never logged, and written only where you put them (the usage key file). On Windows, a variable you set after herdr started is still found, because the mod also reads your stored user variables. Workers don't inherit your shell's variables (herdr-core starts them), so OpenRouter workers rely on opencode's own login, not on `OPENROUTER_API_KEY`.
 
@@ -329,9 +333,10 @@ The History button and `Ctrl+Shift+H` open [plutotw/herdr-main-usage](https://gi
 
   Each credential goes only to its own vendor. For Grok it runs the local `grok usage --json`. Tokens and keys are never stored or logged. The last good answer is cached in herdr's shared state, and a 429 is respected for as long as the server asks.
 - **providers** runs only local commands: each CLI's status, login and logout (`claude auth status`, `codex login status`, `opencode auth list`) and reads whether `~/.grok/auth.json` holds a login. It sends nothing itself; what a CLI's login does is up to that CLI.
+- **nagne-agent-hook** stays on this computer too. It writes `~/.config/herdr-nagne/agents/<core id>/<terminal>.jsonl`, readable by you only: a subagent's type and Claude's short description of its task, and what an agent waits on by name (a tool with the program, file name or site it names, a question's header, an MCP server's name). A command's arguments, a file's folder and content, a URL's path and a question's text are never written. A turn's end rewrites the file to what still runs, and a session's start or end empties it.
 - **nagne-session-hook** and **resume** stay on this computer: session ids, folders and times in `~/.config/herdr-nagne/sessions/`, and `hc ls` / `hc get` / `hc send`. Nothing is sent anywhere.
 - **scrollback** runs `hc read` and writes only `history_mb` in herdr-core's `config.toml`, when you press Save.
-- **projects** lists folder names: PowerShell on Windows, `ls` elsewhere. **skills** reads skill folders and runs `hc send --if idle`. **agent-folders** runs `hc label`. **workers** uses herdr commands only. None of them use the network.
+- **projects** lists folder names: PowerShell on Windows, `ls` elsewhere. **skills** reads skill folders and runs `hc send --if idle`. **agent-folders** runs `hc label` and reads the agent hook's files. **workers** uses herdr commands only. None of them use the network.
 
 ## Keeping your own copy in sync
 

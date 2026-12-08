@@ -5,7 +5,8 @@
 //        HERDR_APP_HOME=C:\tmp\herdr-demo-home HC_SESSION=demo herdr-app
 //      once, install the kit there:  HERDR_APP_HOME=C:\tmp\herdr-demo-home node bin/install.js --projects-root C:\tmp\herdr-demo
 //   2. with the same two variables set:  node scripts/demo/stage.js C:\tmp\herdr-demo
-//      (the folder holds the demo projects: acme-shop, blog-engine, design-system, infra-scripts)
+//      (it makes the demo projects there: acme-shop, blog-engine, design-system, infra-scripts,
+//      docs-site, mobile-app)
 //   3. herdr-app shot shot.png, then crop the feature (docs/ images are cropped from such shots)
 //   4. close: herdr-app do window.close, then HC_SESSION=demo hc server stop
 //
@@ -33,6 +34,7 @@ const app = (...a) => run("herdr-app", a);
 const json = (s) => JSON.parse(s);
 
 function agent(space, ...args) {
+  fs.mkdirSync(path.join(DEMO, space), { recursive: true });
   const r = json(app("do", "space.new", JSON.stringify({ name: space, folder: path.join(DEMO, space), argv: [BASH, AGENT, ...args], focus: false })));
   return r.terminal;
 }
@@ -45,6 +47,13 @@ agent("design-system", "hermes", "blocked", "question",
   "> Rename the color tokens", "", "Which naming do you want: brand-500 or primary-500?");
 agent("infra-scripts", "claude", "idle", "-",
   "> Check the backup cron", "", "● The nightly backup runs at 02:00 and kept 7 copies.");
+
+// Two Claude agents for what nagne-agent-hook reports: one waiting on a permission, one running
+// subagents inside itself. Their notes are written below, the way the hook writes them.
+const asking = agent("docs-site", "claude", "blocked", "-",
+  "> Update the dependencies", "", "● Bash(npm install)", "  Do you want to proceed?");
+const busy = agent("mobile-app", "claude", "working", "-",
+  "> Plan the offline mode", "", "● Explore(Sync code)", "● Plan(Offline cache)");
 
 const hc = (...a) => run("hc", a);
 const cwd = path.join(DEMO, "acme-shop");
@@ -67,5 +76,18 @@ fs.appendFileSync(path.join(dir, `${shell}.jsonl`), JSON.stringify({
   e: "start", app: "claude", id: "3f2a9c1e-7b44-4d0e-9a51-6c8e2b17d903", cwd: path.join(DEMO, "infra-scripts"), at: Date.now() - 3 * 3600e3,
 }) + "\n");
 
+const notes = path.join(os.homedir(), ".config", "herdr-nagne", "agents", core);
+fs.mkdirSync(notes, { recursive: true });
+const now = Date.now();
+fs.writeFileSync(path.join(notes, `${asking}.jsonl`), JSON.stringify({ e: "ask", why: "permission", what: "Bash: npm", at: now }) + "\n");
+fs.writeFileSync(path.join(notes, `${busy}.jsonl`), JSON.stringify({ e: "snap", at: now, subs: [
+  { id: "demo-1", type: "Explore", desc: "Sync code", at: now },
+  { id: "demo-2", type: "Plan", desc: "Offline cache", at: now },
+] }) + "\n");
+
+// Room for every agent row in the list.
+app("do", "layout.resize", JSON.stringify({ id: "projects", weight: 1 }));
+app("do", "layout.resize", JSON.stringify({ id: "spaces", weight: 1.2 }));
+app("do", "layout.resize", JSON.stringify({ id: "agents", weight: 1.8 }));
 app("do", "space.select", JSON.stringify({ index: 1 }));
-console.log(`Staged: agents in 4 spaces, workers api-map and test-map under ${lead}, a resumable shell ${shell}.`);
+console.log(`Staged: agents in 6 spaces, workers api-map and test-map under ${lead}, a resumable shell ${shell}.`);

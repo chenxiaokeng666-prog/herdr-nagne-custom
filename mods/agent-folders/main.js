@@ -18,13 +18,54 @@
 // turn you haven't looked at shows a green "Done" pill and a bold name, idle agents are dimmed, and the
 // title counts what needs a look ("1 needs you · 2 done · 1 working").
 // Local change (2026-11-20): the agent menu opens the kit's Full history window (scrollback mod).
+// Local change (2026-12-08): without folders or pinned agents the lone group has no header (it
+// read "Agents" right under the panel's "Agents" title).
+// Local change (2026-12-08): what nagne-agent-hook notes about Claude Code shows under its agent:
+// the subagents it runs inside its own process (no terminal, so herdr cannot list them), and
+// why it is waiting for you (which tool asks for permission, a question, a plan to approve).
 // Everything else is as published (commit 16f9214).
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { agents, terminals, panes, focused, spaces, run, exec, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, home, notify } from "herdr";
+import { agents, terminals, panes, focused, spaces, run, exec, hc, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, home, notify, readTextFile, watchFolder } from "herdr";
+import * as fs from "fs/promises";
 
 const MOD = "agent-folders";
+// What nagne-agent-hook notes about Claude Code agents: agents/<core id>/<terminal>.jsonl.
+const NAGNE = `${home()}/.config/herdr-nagne`;
+const REORDER_MS = 5000;
+const SUB_MAX_AGE_MS = 12 * 3600 * 1000;
+const ASK_SLACK_MS = 20 * 1000;
+const WHY = { permission: "Permission", question: "Question", plan: "Plan to approve", form: "Form" };
+
+// The subagents a hook file's lines leave running, and the last thing the agent asked for. Same
+// reading as the hook's own: a snap is Claude's full list at a turn's end (those are sure to run
+// in the background), and a stop written just before its own start does not bring a row back.
+function foldHookLog(text) {
+  const subs = new Map();
+  const stopped = new Map();
+  let ask = null;
+  for (const row of (text ?? "").split(/\r?\n/)) {
+    let j;
+    try { j = JSON.parse(row); } catch { continue; }
+    if (!j || typeof j !== "object") continue;
+    if (j.e === "snap") {
+      subs.clear();
+      for (const s of Array.isArray(j.subs) ? j.subs : []) if (s && typeof s.id === "string") subs.set(s.id, { ...s, sure: true });
+    } else if (j.e === "sub+" && typeof j.id === "string") {
+      if (!(j.at - stopped.get(j.id) < REORDER_MS)) subs.set(j.id, { id: j.id, type: j.type, at: j.at });
+    } else if (j.e === "sub-" && typeof j.id === "string") {
+      subs.delete(j.id);
+      stopped.set(j.id, j.at);
+    } else if (j.e === "ask") ask = j;
+  }
+  // Only what a row draws, in the types it expects, whatever the file held.
+  const str = (v) => (typeof v === "string" ? v : "");
+  return {
+    subs: [...subs.values()].map((s) => ({ id: s.id, type: str(s.type) || "subagent", desc: str(s.desc), at: Number(s.at) || 0, sure: s.sure === true })),
+    ask: ask && { why: str(ask.why), what: str(ask.what), at: Number(ask.at) || 0 },
+  };
+}
 const LABEL = "agentfolders.folder";
 const KEY = "agentFolders";
 // Theme colors follow the theme; the hex ones are fixed, so every swatch differs.
@@ -234,7 +275,44 @@ export default class AgentFolders extends View {
     this.pending = new Map();
     this.drag = null;
     this.over = null;
-    cx.timer.every(30000, (cx) => cx.notify());
+    this.noted = new Map();
+    this.readNotes(cx);
+    cx.timer.every(30000, (cx) => { this.readNotes(cx); cx.notify(); });
+    // The hook's notes show as they are written; the timer above covers a watch that ended.
+    cx.spawn(async (cx) => {
+      for (;;) {
+        const changed = await watchFolder(NAGNE).catch(() => null);
+        if (!changed?.length) return; // no such folder yet, or this copy closed
+        if (changed.some((p) => /[\\/]agents[\\/]/.test(p))) this.readNotes(cx);
+      }
+    });
+  }
+
+  // What nagne-agent-hook noted for each terminal of this window's core (another core on this
+  // computer has its own t1, t2…): { subs, ask } by terminal address.
+  readNotes(cx) {
+    if (this.reading) return;
+    this.reading = true;
+    cx.spawn(async (cx) => {
+      try {
+        if (!this.core) {
+          const r = await hc(["server", "status", "--json"]).catch(() => null);
+          try { this.core = JSON.parse(r.stdout).core.id; } catch { return; }
+        }
+        if (!/^[0-9a-f]{8,64}$/.test(this.core)) return;
+        const dir = `${NAGNE}/agents/${this.core}`;
+        const files = (await fs.readdir(dir).catch(() => [])).filter((f) => /^t[0-9a-z]+\.jsonl$/.test(f));
+        const noted = new Map();
+        for (const f of files) {
+          // One unreadable file costs its own agent's rows, not everyone's.
+          try { noted.set(f.slice(0, -6), foldHookLog(await readTextFile(`${dir}/${f}`))); } catch { /* skipped */ }
+        }
+        this.noted = noted;
+      } finally {
+        this.reading = false;
+        cx.notify();
+      }
+    });
   }
 
   // ---- dialog ----
@@ -305,7 +383,7 @@ export default class AgentFolders extends View {
     for (const a of list) {
       const s = a.status === "done" ? "idle" : a.status;
       if (this.changed[a.address]?.s === s) continue;
-      this.changed[a.address] = { s, at: now };
+      this.changed[a.address] = { s, at: now, prev: this.changed[a.address]?.at ?? 0 };
       dirty = true;
     }
     if (!dirty) return;
@@ -362,6 +440,59 @@ export default class AgentFolders extends View {
       .map(([s, word]) => [s, count(s), word]).filter(([, n]) => n > 0);
     const tone = { blocked: t.blocked, done: t.ansi2 ?? t.done, working: t.foreground };
     return h_flex().gap(8).text_size(10.5).children(parts.map(([s, n, word]) => div().text_color(tone[s] ?? t.dim).child(`${n} ${word}`)));
+  }
+
+  // Why a waiting agent needs you, when the hook's last note belongs to this wait: written after
+  // the agent's previous state began, and no earlier than a moment before this one. Otherwise
+  // nothing is said rather than an old reason.
+  reason(a) {
+    if (a.status !== "blocked") return null;
+    const ask = this.noted.get(a.address)?.ask;
+    const c = this.changed[a.address];
+    if (!ask || !c || !WHY[ask.why] || !(ask.at > (c.prev ?? 0)) || ask.at < c.at - ASK_SLACK_MS) return null;
+    return ask.what ? `${WHY[ask.why]} · ${ask.what}` : WHY[ask.why];
+  }
+
+  reasonRow(t, a, why) {
+    return h_flex()
+      .id(`why-${a.address}`)
+      .pl(39)
+      .pr(8)
+      .h(22)
+      .flex_none()
+      .items_center()
+      .text_size(12)
+      .cursor_pointer()
+      .tooltip(`Waiting for you: ${why}`)
+      .on_click(() => run("pane.focus", { pane: a.pane }))
+      .child(div().flex_1().min_w(0).truncate().text_color(t.blocked).child(why));
+  }
+
+  // The subagents Claude Code runs inside an agent (the Agent tool), as nagne-agent-hook noted
+  // them. One not yet in a turn-end list shows only while the agent works or waits, so a start
+  // whose stop never came (an interrupted turn) does not linger.
+  natives(a, now) {
+    const busy = a.status === "working" || a.status === "blocked";
+    return (this.noted.get(a.address)?.subs ?? []).filter((s) => now - s.at < SUB_MAX_AGE_MS && (s.sure || busy));
+  }
+
+  nativeRow(t, a, s, color, now) {
+    return h_flex()
+      .id(`nat-${a.address}-${s.id}`)
+      .pl(39)
+      .pr(8)
+      .rounded(8)
+      .h(26)
+      .flex_none()
+      .gap(0)
+      .items_center()
+      .text_size(12.5)
+      .tooltip(`Claude Code subagent${s.desc ? `: ${s.desc}` : ""}. It runs inside the agent, so there is no terminal to open.`)
+      .child(div().self_start().mt(-4).w(9).h(17).mr(4).flex_none().border_l(1.5).border_b(1.5).rounded_bl(6)
+        .border_color(paint(t, color) ? paint(t, color) + "88" : t.input))
+      .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(s.desc ? `${s.type} · ${s.desc}` : s.type))
+      .child(div().flex_none().mx(6).text_size(11).text_color(t.dim).child(duration(now - s.at)))
+      .child(this.status(t, { status: "working" }, true));
   }
 
   subRow(t, s, shown, color) {
@@ -458,7 +589,10 @@ export default class AgentFolders extends View {
     for (const f of folders) groups.push({ id: f.id, label: f.name, color: f.color, folder: f, members: rest.filter((a) => folderOfAgent.get(a.address) === f.id) });
     const unsorted = rest.filter((a) => folderOfAgent.get(a.address) == null);
     const draggingAgent = this.drag?.kind === "agent";
-    if (unsorted.length || draggingAgent || !folders.length) groups.push({ id: "unsorted", label: folders.length ? "Unsorted" : "Agents", members: unsorted });
+    if (unsorted.length || draggingAgent || !folders.length) groups.push({ id: "unsorted", label: "Unsorted", members: unsorted });
+    // With no folder and nothing pinned the list is one group: its header would only repeat
+    // the panel's own "Agents" title, so the agents are listed straight under it.
+    const bare = groups.length === 1 && groups[0].id === "unsorted";
 
     const order = groups.flatMap((g) => g.members);
     setAgentOrder(order.map((a) => a.address));
@@ -488,7 +622,7 @@ export default class AgentFolders extends View {
     };
     const highlighted = (g) => this.drag && this.over === g.id && (this.drag.kind === "folder" ? this.drag.id !== g.id : this.drag.from !== g.id);
 
-    const row = (a, i, g, subs = []) => {
+    const row = (a, i, g, kids = 0) => {
       const pic = icon(a.program, 16, t.foreground);
       const color = colorOf(a);
       const machine = a.address.includes("/") ? a.address.split("/")[0] : null;
@@ -553,7 +687,7 @@ export default class AgentFolders extends View {
         .on_click(() => run("pane.focus", { pane: a.pane }))
         .child(div().w(3).h(18).flex_none().rounded(2).bg(paint(t, color) ?? t.dim + "00"))
         .when(Boolean(pic), (el) => el.child(div().id(`agent-fold-${a.address}`)
-          .when(subs.length > 0, (el) => el.on_click((_e, cx) => {
+          .when(kids > 0, (el) => el.on_click((_e, cx) => {
             cx.stop_propagation();
             this.folded.has(a.address) ? this.folded.delete(a.address) : this.folded.add(a.address);
             cx.notify();
@@ -562,7 +696,7 @@ export default class AgentFolders extends View {
           .child(div().min_w(0).max_w(showMore ? 120 : 200).truncate().text_color(idle ? t.muted : t.foreground).when(a.status === "done", (el) => el.font_semibold()).child(a.space_name || more))
           .when(showMore, (el) => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`\u00b7 ${more}`))))
         .when(Boolean(machine), (el) => el.child(div().text_size(10).text_color(t.dim).child(machine)))
-        .when(subs.length > 0 && this.folded.has(a.address), (el) => el.child(div().text_size(11).text_color(t.dim).child(`+${subs.length}`)))
+        .when(kids > 0 && this.folded.has(a.address), (el) => el.child(div().text_size(11).text_color(t.dim).child(`+${kids}`)))
         .when(this.hovered === a.address && !this.drag, (el) => el.child(pin))
         .when((this.hovered !== a.address || this.drag) && Boolean(when), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(duration(now - when))))
         .child(this.status(t, a));
@@ -570,9 +704,12 @@ export default class AgentFolders extends View {
 
     const withKids = (g) => (a, i) => {
       const subs = collapsed ? [] : this.tree(all, a.address);
-      const r = row(a, i, g, subs);
-      if (this.folded.has(a.address)) return [r];
-      return [r, ...subs.map((s) => this.subRow(t, s, shown, colorOf(a)))];
+      const own = collapsed ? [] : this.natives(a, now);
+      const why = collapsed ? null : this.reason(a);
+      // The reason stays in view even when the agent's sub-agents are folded away.
+      const head = [row(a, i, g, subs.length + own.length), ...(why ? [this.reasonRow(t, a, why)] : [])];
+      if (this.folded.has(a.address)) return head;
+      return [...head, ...subs.map((s) => this.subRow(t, s, shown, colorOf(a))), ...own.map((s) => this.nativeRow(t, a, s, colorOf(a), now))];
     };
 
     const header = (g) => {
@@ -613,7 +750,9 @@ export default class AgentFolders extends View {
     let n = 0;
     const rows = collapsed
       ? order.flatMap((a) => withKids(groups.find((g) => g.members.includes(a)))(a, n++))
-      : groups.flatMap((g) => [header(g), ...(isFolded(g) ? [] : g.members.flatMap(withKids(g)))]);
+      : bare
+        ? groups[0].members.flatMap(withKids(groups[0]))
+        : groups.flatMap((g) => [header(g), ...(isFolded(g) ? [] : g.members.flatMap(withKids(g)))]);
 
     const iconButton = (id, glyph, tip, action) => div()
       .id(id)

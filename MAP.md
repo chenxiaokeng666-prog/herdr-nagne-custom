@@ -45,8 +45,9 @@ herdr-nagne-custom/
 │   └── astra-review.md        provider codex: codex --no-daemon -m <model> -s read-only
 ├── hw                         worker launcher (bash)  -> ~/.local/bin/hw (+ hw.cmd on Windows)
 ├── nagne-session-hook         Claude Code SessionStart/SessionEnd hook (bash)  -> ~/.local/bin/
+├── nagne-agent-hook           Claude Code hook (node): subagents, and why an agent waits  -> ~/.local/bin/
 ├── herdr-link                 link computers over Tailscale without ssh: bridge + tailscale serve  -> ~/.local/bin/
-├── claude-hooks.snippet.json  the two hook entries to add to ~/.claude/settings.json by hand
+├── claude-hooks.snippet.json  the hook entries to add to ~/.claude/settings.json by hand
 ├── hermes/herdr-status/       Hermes Agent plugin: reports its status to herdr (OSC 7501) -> <hermes home>/plugins/, with --hermes-status
 ├── codex.rules                lets hw and hc ls/get/wait/read out of Codex's sandbox -> ~/.codex/rules/herdr-nagne.rules
 ├── providers.example.json     which providers are on, where keys come from  -> ~/.config/herdr-nagne/providers.json (once)
@@ -119,7 +120,7 @@ root (row)
 | scrollback | `hc read --lines 1000000 <terminal>`; herdr-core's `config.toml` (`%APPDATA%\herdr-core\` on Windows) | writes `history_mb` there on Save | none |
 | projects | folder names under `props.root` (PowerShell / `ls`), `spaces()`, `panes()` | `space.select`, `space.new` | `projects.hidden` |
 | skills | `~/.claude/skills`, `<repo>/.claude/skills`, `~/.claude/plugins/installed_plugins.json` | `hc send --if idle <agent> "/skill args"` | none |
-| agent-folders | `agents()`, `terminals()`, `spaces()`, `panes()`, `layout()` | `hc label <terminal> agentfolders.folder=…`, `pane.focus`, `terminal.peek`, `terminal.pin`, `layout.resize` | `agentFolders`, `sidebar.width`, `sidebar.collapsed` |
+| agent-folders | `agents()`, `terminals()`, `spaces()`, `panes()`, `layout()`; watches `~/.config/herdr-nagne/agents/<core id>/*.jsonl` (this herdr-core only, via `hc server status`) for Claude Code's subagents and wait reasons | `hc label <terminal> agentfolders.folder=…`, `pane.focus`, `terminal.peek`, `terminal.pin`, `layout.resize` | `agentFolders`, `sidebar.width`, `sidebar.collapsed` |
 
 Shared state lives in herdr's `~/.config/herdr-app/shared.json`. The scripts never copy or back it up, so hidden projects and agent folders stay on each machine.
 
@@ -137,6 +138,23 @@ Shared state lives in herdr's `~/.config/herdr-app/shared.json`. The scripts nev
    resume mod   click Resume: hc get again ──► hc send t7 "claude --resume <id>"  (cd first if the folder differs)
 ```
 
+## Subagents and wait reasons
+
+```
+ claude in a herdr pane (env HC_TERMINAL_ID=t7, CLAUDE_CODE_ENTRYPOINT=cli)
+   SubagentStart / SubagentStop ──► nagne-agent-hook ──► ~/.config/herdr-nagne/agents/<core id>/t7.jsonl
+                                                          {"e":"sub+","id":…,"type":"Explore","at":…}   {"e":"sub-","id":…,"at":…}
+   Stop (the turn ended)        ──► rewrites the file to Claude's own list of what still runs
+                                                          {"e":"snap","subs":[{"id","type","desc","at"}],"at":…}   or empty
+   PermissionRequest, PreToolUse (AskUserQuestion, ExitPlanMode), Elicitation
+                                ──► {"e":"ask","why":"permission","what":"Bash: npm","at":…}   names only
+   SessionStart (startup, resume, clear) / SessionEnd ──► empties the file
+
+ agent-folders  watches the folder, folds each file (a stop within 5 s before its start still wins):
+                rows under agent t7 for each subagent left running  (unconfirmed ones only while t7 works, 12 h at most)
+                a reason line under t7 while it is blocked and the ask is newer than its last state change
+```
+
 ## Install and export flow
 
 ```
@@ -146,7 +164,7 @@ Shared state lives in herdr's `~/.config/herdr-app/shared.json`. The scripts nev
  layouts/*.json    → ~/.config/herdr-app/layouts/       projects root → "~/Projects"
                      (keeps your projects root, or --projects-root)
  templates/*.md    → herdr-core templates folder        keys.json / settings.json never exported
- hw, nagne-session-hook, herdr-link → ~/.local/bin/   (Windows: + hw.cmd, herdr-link.cmd)
+ hw, nagne-session-hook, nagne-agent-hook, herdr-link → ~/.local/bin/   (Windows: + hw.cmd, herdr-link.cmd)
  providers.example.json → ~/.config/herdr-nagne/providers.json (only if missing)   providers.json never exported
  keys.snippet.json → keys.json, with --keys (else by hand)
  claude-hooks.snippet.json → ~/.claude/settings.json, with --claude-hooks

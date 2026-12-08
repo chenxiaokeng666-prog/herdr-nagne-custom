@@ -134,7 +134,8 @@ for (const doc of ["README.md", "README.ko.md"])
 console.log(`
 By hand, in the supervisor layout (a machine cannot see these):
   [ ] hw explore t1 "say hi": the worker column opens and follows it, and closes when it ends
-  [ ] status bar: the usage bars show numbers, and the refresh button reloads them
+  [ ] status bar: the usage chips show numbers, and the refresh button reloads them
+  [ ] Agents list: a Claude Code subagent (Agent tool) shows under its agent and goes when it ends
   [ ] Ctrl+Shift+U: the Providers window opens and shows who is signed in
   [ ] Ctrl+Shift+J: the Skills pane lists skills and sends one to an idle agent
   [ ] Projects list: a click opens that folder as a space; agents sit in their folders

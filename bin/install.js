@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Install the kit on this machine: mods, the supervisor layout, worker templates, hw and the
-// session hook script. Run it with  npx github:ggleebwg-stack/herdr-nagne-custom [--dry-run]
+// two Claude Code hook scripts. Run it with  npx github:ggleebwg-stack/herdr-nagne-custom [--dry-run]
 // Anything it replaces is moved first to ~/.herdr-config-backup/<time>/ (nothing is deleted).
 // providers.json and herdr's settings.json are yours: it never edits them. keys.json and
 // ~/.claude/settings.json are edited only with --keys / --claude-hooks, after a backup copy (on
@@ -160,7 +160,7 @@ for (const l of list("layouts", (n) => n.endsWith(".json"))) {
 const rootMissing = root && !fs.existsSync(expandHome(root));
 for (const t of list("templates", (n) => n.endsWith(".md")))
   put(path.join(REPO, "templates", t), path.join(CORE_TPL, t));
-for (const b of ["hw", "nagne-session-hook", "herdr-link"])
+for (const b of ["hw", "nagne-session-hook", "nagne-agent-hook", "herdr-link"])
   put(path.join(REPO, b), path.join(BIN, b), { executable: true });
 
 // Session logs used to sit in sessions/<terminal>.jsonl; they now go per herdr-core
@@ -265,7 +265,7 @@ else {
   fs.copyFileSync(path.join(REPO, "providers.example.json"), providers);
 }
 
-// Key bindings and the resume hook: always look, so the "Next" list only names what is still
+// Key bindings and the Claude Code hooks: always look, so the "Next" list only names what is still
 // missing; write only with --keys / --claude-hooks. A key you bound to something else is kept.
 const KEYS = path.join(APP, "keys.json");
 const keyNotes = [];
@@ -322,15 +322,22 @@ if (opt.keys && claudeKeyMissing) {
 
 const CLAUDE = path.join(HOME, ".claude", "settings.json");
 const settings = readJson(CLAUDE, {});
+// The kit's hooks are added one by one: an entry is skipped when that event already runs the same
+// kit script with the same matcher, so an update adds only what is new and never a second copy.
+// Your own hooks, and the kit's entries as you may have edited them, stay as they are.
+const kitScripts = (entry) => (entry?.hooks ?? []).map((h) => /nagne-[a-z]+-hook/.exec(h?.command ?? "")?.[0]).filter(Boolean);
 let hooksMissing = 0;
 for (const [event, entries] of Object.entries(readJson(path.join(REPO, "claude-hooks.snippet.json"), {}).hooks)) {
   const list = ((settings.hooks ||= {})[event] ||= []);
-  if (JSON.stringify(list).includes("nagne-session-hook")) continue;
-  list.push(...entries);
-  hooksMissing++;
+  for (const entry of entries) {
+    const [script] = kitScripts(entry);
+    if (list.some((e) => kitScripts(e).includes(script) && (e.matcher ?? "") === (entry.matcher ?? ""))) continue;
+    list.push(entry);
+    hooksMissing++;
+  }
 }
 if (opt.hooks && hooksMissing) {
-  console.log(`${DRY ? "would add" : "added"} the resume hook to ${hooksMissing} event(s) in ${CLAUDE}`);
+  console.log(`${DRY ? "would add" : "added"} ${hooksMissing} Claude Code hook(s) to ${CLAUDE}`);
   changedNames.push("~/.claude/settings.json");
   if (!DRY) {
     if (fs.existsSync(CLAUDE)) backupCopy(CLAUDE);
@@ -385,7 +392,7 @@ if (keysTodo) steps.push(`Add the bindings: run again with --keys (herdr's keys.
 if (!opt.root && !keptRoot) steps.push(`Set your projects folder: run again with --projects-root <dir> (now ${root})`);
 steps.push(`Switch layout: ${process.platform === "darwin" ? "Cmd+Shift+L" : "Ctrl+Shift+L"}, or  herdr-app do layout.switch '{"name":"supervisor"}'`);
 steps.push("Choose providers and sign in: Ctrl+Shift+U (Providers window)");
-if (hooksTodo) steps.push("Resume after a reboot: run again with --claude-hooks (adds two hooks to ~/.claude/settings.json)");
+if (hooksTodo) steps.push(`Resume after a reboot, and Claude's subagents and wait reasons in the Agents list: run again with --claude-hooks (adds ${hooksMissing} hook(s) to ~/.claude/settings.json)`);
 if (hermesTodo) steps.push("Hermes Agent in the Agents list: run again with --hermes-status (adds and enables Hermes' herdr-status plugin)");
 if (codexTodo) steps.push("Codex as the supervisor: run again with --codex-rules (lets hw and hc ls/get/wait/read out of Codex's sandbox)");
 

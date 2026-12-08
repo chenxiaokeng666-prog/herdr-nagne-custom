@@ -32,7 +32,7 @@ export default class Scrollback extends View {
     this.configText = null;
     this.mb = null;
     this.saved = null;
-    const font = settings().font;
+    const font = settings().font_family;
     this.editor = EditorState.new({ readonly: true, folding: false, value: "", ...(typeof font === "string" ? { font_family: font } : {}) });
     this.find = InputState.new({ placeholder: "Find (Enter: next)" });
     this.find.on("submit", (_e, cx) => this.next(cx));

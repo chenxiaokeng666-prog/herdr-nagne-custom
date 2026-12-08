@@ -28,6 +28,10 @@ steps that show the problem.
 - **Keys and logins**: the kit stores one secret itself, the OpenRouter usage key in
   `~/.config/herdr-nagne/openrouter.key`. Sign-in for Claude, Codex, Grok and opencode is done by
   each vendor's own CLI. A way to read or leak any of these through the kit is a vulnerability.
+- **The agent hook** (`nagne-agent-hook`) sees every permission request of a Claude Code session and
+  writes only names to `~/.config/herdr-nagne/agents/`: the tool, and the program, file name or site
+  it names. A command's arguments, a file's content or a question's text ending up in that folder is
+  a vulnerability.
 - **The installer** edits `keys.json` and `~/.claude/settings.json` only when you pass `--keys` or
   `--claude-hooks`, and moves replaced files to a backup folder. Writing anywhere else is a bug worth
   reporting.

@@ -25,8 +25,9 @@ herdr-nagne-custom/
 │   └── astra-review.md    Codex, 읽기 전용, 설계 검토
 ├── hw                     워커 실행기(bash)                     → ~/.local/bin/hw (Windows는 hw.cmd도)
 ├── nagne-session-hook     Claude Code 세션 시작·종료 훅(bash)    → ~/.local/bin/
+├── nagne-agent-hook       Claude Code 훅(node): 서브에이전트, 대기 이유 → ~/.local/bin/
 ├── herdr-link             Tailscale로 컴퓨터 연결(ssh 없음): 중계 + tailscale serve → ~/.local/bin/
-├── claude-hooks.snippet.json  ~/.claude/settings.json에 직접 추가할 훅 두 개
+├── claude-hooks.snippet.json  ~/.claude/settings.json에 직접 추가할 훅
 ├── hermes/herdr-status/   Hermes Agent 플러그인: 상태를 herdr에 알림(OSC 7501) → <hermes 홈>/plugins/ (--hermes-status)
 ├── codex.rules            hw와 hc ls/get/wait/read를 Codex 샌드박스 밖에서 실행 허용 → ~/.codex/rules/herdr-nagne.rules (--codex-rules)
 ├── keys.snippet.json      keys.json에 직접 합칠 단축키
@@ -110,6 +111,18 @@ herdr의 `~/.config/herdr-app/shared.json`에 저장됩니다. 설치·내보내
  재부팅: herdr-core가 t7 칸을 같은 주소의 빈 셸로 되살림
    status-plus: 열린 세션 + hc ls(칸 있음, 워커 아님, 에이전트 아님) + hc get(맨 앞이 셸) ──► "Resume 1 agent"
    resume mod: Resume 클릭 → 다시 확인 → hc send t7 "claude --resume <id>" (폴더가 다르면 먼저 이동)
+```
+
+## 서브에이전트와 대기 이유
+
+```
+ herdr 칸의 claude (환경변수 HC_TERMINAL_ID=t7, CLAUDE_CODE_ENTRYPOINT=cli)
+   SubagentStart / SubagentStop ──► nagne-agent-hook ──► agents/<core id>/t7.jsonl  {"e":"sub+",…} {"e":"sub-",…}
+   Stop(턴 종료)                ──► Claude가 알려 준 "아직 도는 것"만 남기고 파일을 다시 씀  {"e":"snap","subs":[…]}
+   PermissionRequest, PreToolUse(AskUserQuestion·ExitPlanMode), Elicitation
+                                ──► {"e":"ask","why":"permission","what":"Bash: npm"}  이름만 기록
+   SessionStart(startup·resume·clear) / SessionEnd ──► 파일을 비움
+ agent-folders: 폴더를 지켜보다가 t7 아래에 서브에이전트 줄을, t7이 확인 필요 상태면 이유 한 줄을 그림
 ```
 
 ## 외부 통신

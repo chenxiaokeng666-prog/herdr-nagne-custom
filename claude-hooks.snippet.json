@@ -1,10 +1,30 @@
 {
   "hooks": {
     "SessionStart": [
-      { "hooks": [ { "type": "command", "command": "bash ~/.local/bin/nagne-session-hook", "timeout": 10 } ] }
+      { "hooks": [ { "type": "command", "command": "bash ~/.local/bin/nagne-session-hook", "timeout": 10 } ] },
+      { "hooks": [ { "type": "command", "command": "node ~/.local/bin/nagne-agent-hook", "timeout": 10, "async": true } ] }
     ],
     "SessionEnd": [
-      { "hooks": [ { "type": "command", "command": "bash ~/.local/bin/nagne-session-hook", "timeout": 10 } ] }
+      { "hooks": [ { "type": "command", "command": "bash ~/.local/bin/nagne-session-hook", "timeout": 10 } ] },
+      { "hooks": [ { "type": "command", "command": "node ~/.local/bin/nagne-agent-hook", "timeout": 10 } ] }
+    ],
+    "SubagentStart": [
+      { "hooks": [ { "type": "command", "command": "node ~/.local/bin/nagne-agent-hook", "timeout": 10, "async": true } ] }
+    ],
+    "SubagentStop": [
+      { "hooks": [ { "type": "command", "command": "node ~/.local/bin/nagne-agent-hook", "timeout": 10, "async": true } ] }
+    ],
+    "Stop": [
+      { "hooks": [ { "type": "command", "command": "node ~/.local/bin/nagne-agent-hook", "timeout": 10, "async": true } ] }
+    ],
+    "PermissionRequest": [
+      { "hooks": [ { "type": "command", "command": "node ~/.local/bin/nagne-agent-hook", "timeout": 10, "async": true } ] }
+    ],
+    "PreToolUse": [
+      { "matcher": "AskUserQuestion|ExitPlanMode", "hooks": [ { "type": "command", "command": "node ~/.local/bin/nagne-agent-hook", "timeout": 10, "async": true } ] }
+    ],
+    "Elicitation": [
+      { "hooks": [ { "type": "command", "command": "node ~/.local/bin/nagne-agent-hook", "timeout": 10, "async": true } ] }
     ]
   }
 }
