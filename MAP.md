@@ -59,6 +59,7 @@ herdr-nagne-custom/
 │   ├── compat-check.js        after a herdr update: do the mods load, do the commands and hc options still exist
 │   ├── test-agent-hook.js     tests nagne-agent-hook (needs a running herdr-core; writes under a made-up terminal)
 │   ├── test-link.js           tests herdr-link's bridge and dial on one computer, with stand-ins for Tailscale's forwarding and herdr-core
+│   ├── test-hw.sh             tests hw's quote-aware command splitting with a fake hc (no herdr-core needed)
 │   ├── export.sh              this machine -> repo (writes the projects root back as ~/Projects)
 │   ├── paths.sh               shared paths and the list of mods, sourced by export.sh
 │   └── demo/                  stage.js sets up the screenshot scene in a separate demo window and core;
