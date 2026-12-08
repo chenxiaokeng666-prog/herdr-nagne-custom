@@ -1,6 +1,6 @@
 {
   "name": "herdr-nagne-custom",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "description": "herdr customization kit: supervise agent workers and subagents, usage bars, providers, resume after reboot",
   "license": "Apache-2.0",
   "repository": {

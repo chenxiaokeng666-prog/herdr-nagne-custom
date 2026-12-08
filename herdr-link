@@ -3,16 +3,21 @@
 //
 // Tailscale accepts the connection (`tailscale serve`, tailnet only) and hands it to a small
 // bridge that listens on 127.0.0.1 and pipes it to `herdr-core connect`. The bridge asks
-// Tailscale who is calling and only lets in devices signed in as the same Tailscale user.
+// Tailscale who is calling and only lets in devices signed in as the same Tailscale user that
+// also give this computer's code: `on` makes the code, and you hand it to `add` on the
+// computer that may call.
 //
-//   herdr-link on                 let your other devices reach this computer: starts the bridge,
-//                                 keeps it running after a restart, and tells Tailscale to forward
-//   herdr-link add <name> <host>  add the computer <host> (its Tailscale name) to herdr as <name>
+//   herdr-link on                 let another computer reach this one: starts the bridge, keeps
+//                                 it running after a restart, tells Tailscale to forward, and
+//                                 prints the `add` line (with the code) to run on the other one
+//   herdr-link add <name> <host> <code>
+//                                 add the computer <host> (its Tailscale name) to herdr as <name>
 //   herdr-link status             what is on here
 //   herdr-link off                undo `on`
 //   herdr-link serve | dial <host>   the two ends themselves (`on` and `add` use them)
 "use strict";
 const net = require("net");
+const crypto = require("crypto");
 const os = require("os");
 const fs = require("fs");
 const path = require("path");
@@ -37,7 +42,7 @@ function findExe(name, fallbacks) {
 }
 const tailscaleExe = () => findExe("tailscale", WIN
   ? ["C:\\Program Files\\Tailscale\\tailscale.exe"]
-  : ["/usr/local/bin/tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale"]);
+  : ["/usr/local/bin/tailscale", "/opt/homebrew/bin/tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale"]);
 const coreExe = () => findExe("herdr-core", WIN
   ? [path.join(process.env.LOCALAPPDATA ?? "", "Programs", "herdr-core", "herdr-core.exe")]
   : [path.join(os.homedir(), ".local", "bin", "herdr-core")]);
@@ -51,23 +56,66 @@ const nodeExe = () => {
 };
 const SELF = fs.realpathSync(__filename);
 const NAGNE = path.join(os.homedir(), ".config", "herdr-nagne");
-const ts = (cmd, ...args) => JSON.parse(execFileSync(tailscaleExe(), [cmd, "--json", ...args], { encoding: "utf8" }));
+// A Tailscale that does not answer must not hold the bridge, and with it every open session.
+const ts = (cmd, ...args) => JSON.parse(execFileSync(tailscaleExe(), [cmd, "--json", ...args], { encoding: "utf8", timeout: 15000, maxBuffer: 64 * 1024 * 1024 }));
+
+// link.json, readable by you only:
+//   "code"   what this computer asks a caller for (made by `on`, removed by `off`)
+//   "peers"  { "<host>": the code that computer gave, saved by `add` }
+const LINK = path.join(NAGNE, "link.json");
+const readLink = () => {
+  try {
+    const j = JSON.parse(fs.readFileSync(LINK, "utf8"));
+    return j && typeof j === "object" && !Array.isArray(j) ? j : {};
+  } catch {
+    return {};
+  }
+};
+function writeLink(link) {
+  fs.mkdirSync(NAGNE, { recursive: true, mode: 0o700 });
+  const tmp = `${LINK}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, `${JSON.stringify(link, null, 2)}\n`, { mode: 0o600 });
+  fs.renameSync(tmp, LINK);
+}
+const CODE = /^[A-Za-z0-9_-]{20,64}$/;
+const digest = (s) => crypto.createHash("sha256").update(String(s)).digest();
+const sameCode = (given, kept) => CODE.test(given ?? "") && CODE.test(kept ?? "") && crypto.timingSafeEqual(digest(given), digest(kept));
+
+// Reads one line off a socket (ended by `end`, at most `max` bytes), pauses the socket and
+// hands over the line and what came after it; null when the line is too long.
+function readLine(sock, had, end, max, done) {
+  let buf = had;
+  const onData = (chunk) => { buf = Buffer.concat([buf, chunk]); look(); };
+  const give = (line, rest) => { sock.off("data", onData); sock.pause(); done(line, rest); };
+  const look = () => {
+    const at = buf.indexOf(end);
+    if (at >= 0) give(buf.subarray(0, at).toString("latin1"), buf.subarray(at + end.length));
+    else if (buf.length > max) give(null, Buffer.alloc(0));
+    else return false;
+    return true;
+  };
+  if (look()) return;
+  sock.on("data", onData);
+  sock.resume();
+}
 
 // Tailscale puts one line in front of each forwarded connection (PROXY protocol v1):
 //   PROXY TCP4 <caller ip> <our ip> <caller port> <our port>\r\n
 function readProxyLine(sock, done) {
-  let buf = Buffer.alloc(0);
-  const onData = (chunk) => {
-    buf = Buffer.concat([buf, chunk]);
-    const end = buf.indexOf("\r\n");
-    if (end < 0) return buf.length > 200 ? done(null) : undefined;
-    sock.off("data", onData);
-    sock.pause();
-    const m = /^PROXY TCP[46] (\S+) \S+ (\d+) \d+$/.exec(buf.subarray(0, end).toString("latin1"));
-    done(m && { ip: m[1], port: m[2] }, buf.subarray(end + 2));
-  };
-  sock.on("data", onData);
+  readLine(sock, Buffer.alloc(0), "\r\n", 200, (line, rest) => {
+    const m = /^PROXY TCP[46] (\S+) \S+ (\d+) \d+$/.exec(line ?? "");
+    done(m && { ip: m[1], port: m[2] }, rest);
+  });
 }
+
+// Then the caller's own line, and the bridge's answer to it:
+//   HERDR-LINK 1 <code> connect|check\n   ->   HERDR-LINK OK\n   or   HERDR-LINK NO user|code\n
+// `check` only asks whether the call would be let in; `connect` goes on to herdr-core.
+const HELLO = /^HERDR-LINK 1 (\S+) (connect|check)$/;
+const REFUSED = {
+  user: "that computer only lets in devices signed in to Tailscale as its own user",
+  code: "wrong code: run `herdr-link on` there again and use the line it prints",
+};
 
 // This computer in Tailscale: the signed-in user and the name other devices dial.
 function tailscaleSelf() {
@@ -91,50 +139,132 @@ async function serve() {
   const core = coreExe();
   const server = net.createServer((sock) => {
     sock.on("error", () => {});
+    // A caller that says nothing is not kept waiting for.
+    sock.setTimeout(15000, () => sock.destroy());
+    const refuse = (why, note) => { log(`refused ${note}`); sock.end(`HERDR-LINK NO ${why}\n`); };
     readProxyLine(sock, (caller, rest) => {
       let who = null;
-      if (caller) try { who = ts("whois", `${caller.ip}:${caller.port}`); } catch {}
+      if (caller) try { who = ts("whois", caller.ip.includes(":") ? `[${caller.ip}]:${caller.port}` : `${caller.ip}:${caller.port}`); } catch {}
       const login = who?.UserProfile?.LoginName;
       const tagged = (who?.Node?.Tags ?? []).length > 0;
-      if (!who || login !== me || tagged) {
-        log(`refused ${caller ? `${caller.ip} (${who?.Node?.Name ?? "unknown"}, ${tagged ? "tagged device" : login ?? "no identity"})` : "a connection without a Tailscale caller line"}`);
-        return sock.destroy();
-      }
-      log(`connected: ${who.Node.Name}`);
-      const child = spawn(core, ["connect"], { stdio: ["pipe", "pipe", "inherit"], windowsHide: true });
-      child.stdin.on("error", () => {});
-      if (rest.length) child.stdin.write(rest);
-      sock.pipe(child.stdin);
-      child.stdout.pipe(sock);
-      sock.on("close", () => child.kill());
-      child.on("exit", () => { log(`closed: ${who.Node.Name}`); sock.destroy(); });
-      sock.resume();
+      if (!who || login !== me || tagged)
+        return refuse("user", caller ? `${caller.ip} (${who?.Node?.Name ?? "unknown"}, ${tagged ? "tagged device" : login ?? "no identity"})` : "a connection without a Tailscale caller line");
+      // The same Tailscale user is not enough: the caller also gives this computer's code,
+      // which only the computers you ran `add` on have.
+      readLine(sock, rest, "\n", 200, (line, more) => {
+        const hello = HELLO.exec(line ?? "");
+        if (!hello || !sameCode(hello[1], readLink().code)) return refuse("code", `${who.Node.Name}: ${hello ? "wrong code" : "no code given"}`);
+        sock.setTimeout(0);
+        sock.write("HERDR-LINK OK\n");
+        if (hello[2] === "check") return sock.end();
+        log(`connected: ${who.Node.Name}`);
+        const child = spawn(core, ["connect"], { stdio: ["pipe", "pipe", "inherit"], windowsHide: true });
+        // herdr-core gone (mid-update) ends this call, not the bridge.
+        child.on("error", (e) => { log(`herdr-core: ${e.message}`); sock.destroy(); });
+        child.stdin.on("error", () => {});
+        // A caller that went to sleep or lost its network is noticed, and its core let go.
+        sock.setKeepAlive(true, 30000);
+        if (more.length) child.stdin.write(more);
+        sock.pipe(child.stdin);
+        child.stdout.pipe(sock);
+        sock.on("close", () => child.kill());
+        // `close`, not `exit`: the core's last bytes are sent before the call ends.
+        child.on("close", () => { log(`closed: ${who.Node.Name}`); sock.end(); });
+        sock.resume();
+      });
     });
   });
   server.on("error", (e) => die(`cannot listen on 127.0.0.1:${LOCAL_PORT}: ${e.message}`));
   server.listen(LOCAL_PORT, "127.0.0.1", () => log(`bridge on 127.0.0.1:${LOCAL_PORT} for ${me}`));
 }
 
+// Tailscale's own addresses (100.64.0.0/10, fd7a:115c:a1e0::/48) and this computer itself: the
+// only places a code is ever sent, so it never crosses a network outside Tailscale.
+function tailnetAddress(ip) {
+  if (net.isIPv4(ip)) {
+    const [a, b] = ip.split(".").map(Number);
+    return a === 127 || (a === 100 && b >= 64 && b <= 127);
+  }
+  return net.isIPv6(ip) && (ip === "::1" || /^fd7a:115c:a1e0:/i.test(ip));
+}
+
+// A computer's Tailscale address, from Tailscale's own list of your devices: the name is not
+// looked up in DNS, which does not know these names everywhere and could be answered by
+// anyone on the local network. Only devices of this computer's own Tailscale user count. The
+// name Tailscale shows wins; the name a device gives itself is used when no other fits.
+function addressOf(host) {
+  if (net.isIP(host)) {
+    if (!tailnetAddress(host)) die(`${host} is not a Tailscale address (100.x.y.z)`);
+    return host;
+  }
+  const want = host.toLowerCase().replace(/\.$/, "");
+  let st;
+  try { st = ts("status"); } catch (e) { die(`Tailscale did not answer: ${e.message.split("\n")[0]}`); }
+  const mine = Object.values(st.Peer ?? {}).filter((p) => p.UserID === st.Self?.UserID && !(p.Tags ?? []).length);
+  const shown = (p) => (p.DNSName ?? "").toLowerCase().replace(/\.$/, "");
+  let found = mine.filter((p) => shown(p) === want || shown(p).split(".")[0] === want);
+  if (!found.length) found = mine.filter((p) => (p.HostName ?? "").toLowerCase() === want);
+  if (found.length !== 1) die(found.length ? `${host} fits ${found.length} of your Tailscale devices; use the name \`tailscale status\` shows` : `Tailscale has no device of yours named ${host} (\`tailscale status\` lists them)`);
+  const ips = (found[0].TailscaleIPs ?? []).filter(tailnetAddress);
+  const ip = ips.find((x) => net.isIPv4(x)) ?? ips[0];
+  if (!ip) die(`${host} has no Tailscale address yet`);
+  return ip;
+}
+
+// Calls the bridge on `host` and gives its code. `done` gets the open connection once the
+// bridge says yes; anything else ends here with the reason, on stderr only: when herdr runs
+// `dial`, stdout carries herdr-core's bytes and nothing else.
+function call(host, code, mode, done) {
+  const sock = net.connect(TAILNET_PORT, addressOf(host));
+  let answered = false;
+  sock.setTimeout(20000, () => { if (!answered) { sock.destroy(); die(`${host}: no answer (is herdr-link on there, and Tailscale up?)`); } });
+  sock.on("error", (e) => die(`${host}: ${e.message} (is herdr-link on there, and Tailscale up?)`));
+  sock.on("close", () => { if (!answered) die(`${host}: closed without an answer (an older herdr-link there? update the kit on both computers)`); });
+  sock.on("connect", () => { sock.setKeepAlive(true, 30000); sock.write(`HERDR-LINK 1 ${code} ${mode}\n`); });
+  readLine(sock, Buffer.alloc(0), "\n", 200, (line, rest) => {
+    answered = true;
+    sock.setTimeout(0);
+    const no = /^HERDR-LINK NO (\w+)$/.exec(line ?? "");
+    if (line !== "HERDR-LINK OK") die(`${host}: ${no ? REFUSED[no[1]] ?? `refused (${no[1]})` : "not a herdr-link bridge on that port"}`);
+    done(sock, rest);
+  });
+}
+
+const savedCode = (host) => readLink().peers?.[host.toLowerCase()];
+
 // herdr appends the line it would run over ssh as the last argument; the bridge on the other
 // side only ever runs `herdr-core connect`, so it is ignored.
 function dial(host) {
-  const sock = net.connect(TAILNET_PORT, host);
-  sock.on("error", (e) => die(`${host}: ${e.message} (is herdr-link on there, and Tailscale up?)`));
-  process.stdin.pipe(sock);
-  sock.pipe(process.stdout);
-  sock.on("close", () => process.exit(0));
+  const code = savedCode(host);
+  if (!CODE.test(code ?? "")) die(`no code saved for ${host}: run  herdr-link add <name> ${host} <code>  (\`herdr-link on\` there prints the line)`);
+  call(host, code, "connect", (sock, rest) => {
+    if (rest.length) process.stdout.write(rest);
+    process.stdin.pipe(sock);
+    sock.pipe(process.stdout);
+    // Leave only after what the core sent last has gone out.
+    sock.on("close", () => process.stdout.write("", () => process.exit(0)));
+    sock.resume();
+  });
 }
 
-function add(name, host) {
+function add(name, host, code) {
+  if (!CODE.test(code ?? "")) die("that is not a code: copy the whole line `herdr-link on` printed on the other computer");
   const quote = (s) => (WIN ? `"${s}"` : `'${s.replace(/'/g, `'\\''`)}'`);
   const via = [nodeExe(), SELF, "dial", host].map(quote).join(" ");
   let self = null;
   try { self = tailscaleSelf().name; } catch {}
   if (self && host.toLowerCase().split(".")[0] === self.toLowerCase()) die(`${host} is this computer; give the other computer's Tailscale name`);
-  // hc prints its own result or error; pass its exit code on.
-  const r = require("child_process").spawnSync(hcExe(), ["machine", "add", "--via", via, "--name", name], { stdio: "inherit" });
-  if (r.status !== 0) process.exit(r.status ?? 1);
-  console.log(`Added. In herdr, open a new space on ${name}, or: hc run --on ${name} -- claude`);
+  // Ask the bridge first: herdr is told about the computer only once it lets this one in.
+  call(host, code, "check", (sock) => {
+    sock.destroy();
+    const link = readLink();
+    writeLink({ ...link, peers: { ...link.peers, [host.toLowerCase()]: code } });
+    // hc prints its own result or error; pass its exit code on.
+    const r = require("child_process").spawnSync(hcExe(), ["machine", "add", "--via", via, "--name", name], { stdio: "inherit" });
+    if (r.status !== 0) process.exit(r.status ?? 1);
+    console.log(`Added. In herdr, open a new space on ${name}, or: hc run --on ${name} -- claude`);
+    process.exit(0);
+  });
 }
 
 // ---- on / off / status: the bridge as a login item, and Tailscale's forwarding rule ----
@@ -143,9 +273,16 @@ const PLIST = path.join(os.homedir(), "Library", "LaunchAgents", `${LABEL}.plist
 const STARTUP_VBS = path.join(process.env.APPDATA ?? "", "Microsoft", "Windows", "Start Menu", "Programs", "Startup", "herdr-link.vbs");
 const LOG = path.join(NAGNE, "link.log");
 const quiet = (file, args) => { try { execFileSync(file, args, { stdio: "ignore" }); return true; } catch { return false; } };
+// Whether this version's bridge listens: it answers a first line that is not Tailscale's with
+// a refusal. One started before an update asks for no code, and says nothing here.
 const bridgeUp = () => new Promise((resolve) => {
   const s = net.connect(LOCAL_PORT, "127.0.0.1");
-  s.on("connect", () => { s.destroy(); resolve(true); }).on("error", () => resolve(false));
+  let got = "";
+  const end = (up) => { s.destroy(); resolve(up); };
+  s.setTimeout(3000, () => end(false));
+  s.on("connect", () => s.write("HERDR-LINK 1 - check\r\n"));
+  s.on("data", (d) => { got += d; if (got.includes("\n")) end(got.startsWith("HERDR-LINK NO")); });
+  s.on("close", () => resolve(false)).on("error", () => resolve(false));
 });
 const forwarding = () => {
   try {
@@ -156,7 +293,7 @@ const forwarding = () => {
 };
 
 function startBridge() {
-  fs.mkdirSync(NAGNE, { recursive: true });
+  fs.mkdirSync(NAGNE, { recursive: true, mode: 0o700 });
   if (process.platform === "darwin") {
     const xml = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
     fs.mkdirSync(path.dirname(PLIST), { recursive: true });
@@ -181,12 +318,20 @@ function startBridge() {
     }
   } else if (WIN) {
     // A script in the Startup folder starts the bridge at sign-in with no console window.
+    // One still running from before an update holds the port: stop it first.
+    stopBridgeProcess();
     const run = `CreateObject("WScript.Shell").Run """${nodeExe()}"" ""${SELF}"" serve", 0, False\r\n`;
     fs.writeFileSync(STARTUP_VBS, run);
     spawn("wscript.exe", [STARTUP_VBS], { detached: true, stdio: "ignore" }).unref();
   } else {
     die("`on` sets up autostart on macOS and Windows only. On Linux run `herdr-link serve` under your own service manager, then: tailscale serve --bg --tcp " + TAILNET_PORT + " --proxy-protocol 1 tcp://127.0.0.1:" + LOCAL_PORT);
   }
+}
+
+// Windows: the bridge is a node process started from the Startup folder.
+function stopBridgeProcess() {
+  quiet("powershell.exe", ["-NoProfile", "-Command",
+    "Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" | Where-Object { $_.CommandLine -like '*herdr-link* serve*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"]);
 }
 
 function stopBridge() {
@@ -197,8 +342,7 @@ function stopBridge() {
     fs.rmSync(PLIST, { force: true });
   } else if (WIN) {
     fs.rmSync(STARTUP_VBS, { force: true });
-    quiet("powershell.exe", ["-NoProfile", "-Command",
-      "Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" | Where-Object { $_.CommandLine -like '*herdr-link* serve*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"]);
+    stopBridgeProcess();
   }
 }
 
@@ -208,18 +352,25 @@ async function on() {
   startBridge();
   let up = false;
   for (let i = 0; i < 20 && !(up = await bridgeUp()); i++) await new Promise((r) => setTimeout(r, 500));
-  if (!up) die(`the bridge did not start; see ${LOG}`);
+  if (!up) die(`the bridge did not start, or one from before an update still holds port ${LOCAL_PORT}: run \`herdr-link off\`, then \`on\` again; see ${LOG}`);
   if (!forwarding())
     execFileSync(tailscaleExe(), ["serve", "--bg", "--tcp", String(TAILNET_PORT), "--proxy-protocol", "1", `tcp://127.0.0.1:${LOCAL_PORT}`], { stdio: "ignore" });
   if (!forwarding()) die("Tailscale did not accept the forwarding rule (tailscale serve)");
-  console.log(`On. Devices signed in to Tailscale as ${self.login} can now reach herdr here; nothing else can.
-On your other computer run:
-  herdr-link add <name> ${self.name}        (pick any <name>, e.g. home or office)`);
+  // The code is kept across a second `on`, so the line can be printed again; `off` removes it.
+  const link = readLink();
+  if (!CODE.test(link.code ?? "")) writeLink({ ...link, code: (link.code = crypto.randomBytes(24).toString("base64url")) });
+  console.log(`On. A device can reach herdr here only if it is signed in to Tailscale as ${self.login} and gives this computer's code.
+On the computer that should reach this one, run (pick any <name>, e.g. home):
+  herdr-link add <name> ${self.name} ${link.code}
+The code lets that computer use the terminals here: send the line to yourself, to no one else.`);
 }
 
 function off() {
   quiet(tailscaleExe(), ["serve", `--tcp=${TAILNET_PORT}`, "off"]);
   stopBridge();
+  // The code goes too: computers that had it are no longer let in, and the next `on` makes a new one.
+  const { code, ...link } = readLink();
+  if (code) writeLink(link);
   console.log("Off. Machines you added elsewhere stay listed there; remove one with: hc machine rm <name>");
 }
 
@@ -230,15 +381,20 @@ async function status() {
   console.log(`bridge: ${(await bridgeUp()) ? `running on 127.0.0.1:${LOCAL_PORT}` : "not running"}`);
   console.log(`Tailscale forwarding: ${forwarding() ? `port ${TAILNET_PORT}, tailnet only` : "off"}`);
   console.log(`starts at login: ${fs.existsSync(process.platform === "darwin" ? PLIST : STARTUP_VBS) ? "yes" : "no"}`);
+  const link = readLink();
+  console.log(`code for callers: ${CODE.test(link.code ?? "") ? "set (herdr-link on prints the add line again)" : "none"}`);
+  const peers = Object.keys(link.peers ?? {});
+  console.log(`computers this one can call: ${peers.length ? peers.join(", ") : "none"}`);
 }
 
-const [cmd, a, b] = process.argv.slice(2);
+const [cmd, a, b, c] = process.argv.slice(2);
 const run = { on, off, status, serve }[cmd];
 try {
   if (run) Promise.resolve(run()).catch((e) => die(e.message));
   else if (cmd === "dial" && a) dial(a);
-  else if (cmd === "add" && a && b) add(a, b);
-  else die("usage: herdr-link on | add <name> <host> | status | off");
+  else if (cmd === "add" && a && b && c) add(a, b, c);
+  else if (cmd === "add" && a && b) die("add needs the code too: run `herdr-link on` on the other computer and copy the line it prints");
+  else die("usage: herdr-link on | add <name> <host> <code> | status | off");
 } catch (e) {
   die(e.message);
 }

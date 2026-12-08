@@ -266,22 +266,23 @@ herdr 창을 닫아도 아무것도 멈추지 않습니다. herdr-core가 모든
 
 ## Tailscale로 다른 컴퓨터 연결
 
-컴퓨터들에 [Tailscale](https://tailscale.com)을 같은 계정으로 켜 두면, 한쪽 herdr에서 다른 컴퓨터의 에이전트를 실행하고 볼 수 있습니다. kit와 함께 설치되는 `herdr-link`가 **ssh 서버 없이** 연결합니다. macOS 원격 로그인도, Windows OpenSSH Server도, 키나 비밀번호도 필요 없습니다.
+컴퓨터들에 [Tailscale](https://tailscale.com)을 같은 계정으로 켜 두면, 한쪽 herdr에서 다른 컴퓨터의 에이전트를 실행하고 볼 수 있습니다. kit와 함께 설치되는 `herdr-link`가 **ssh 서버 없이** 연결합니다. macOS 원격 로그인도, Windows OpenSSH Server도, 키나 비밀번호도 필요 없고, 한쪽이 출력한 코드를 다른 쪽에 한 번 넣어 주면 됩니다.
 
-1. **연결받을 컴퓨터마다**: `herdr-link on`을 실행합니다(Windows는 Git Bash). 2단계에 쓸 명령을 출력합니다.
-2. **조종하는 쪽 컴퓨터에서**: `herdr-link add <이름> <tailscale 이름>`을 실행합니다. 예: `herdr-link add office bob-office-pc`. 서로 조종하려면 양쪽에서 각각 실행합니다.
+1. **연결받을 컴퓨터에서**(예: 집 Mac): `herdr-link on`을 실행합니다(Windows는 Git Bash). 2단계에 쓸 명령을 그 컴퓨터의 코드와 함께 출력합니다. 그 줄은 본인에게만 보내세요. 그 줄이 있으면 그 컴퓨터의 터미널을 쓸 수 있습니다.
+2. **조종하는 쪽 컴퓨터에서**(예: 회사 PC): 그 줄에 원하는 이름을 넣어 실행합니다. `herdr-link add <이름> <tailscale 이름> <코드>`, 예: `herdr-link add home my-mac 3fK…`. 먼저 상대 컴퓨터에 물어보고, 받아 줄 때만 herdr에 추가합니다. 한 방향이면 충분합니다. 조종하는 쪽은 `herdr-link on`을 할 필요가 없고, 그쪽으로는 아무것도 들어올 수 없습니다.
 3. **사용**: herdr에서 그 컴퓨터로 새 Space를 열면 그 컴퓨터의 터미널을 로컬처럼 클릭해 다룰 수 있습니다. `hc run --on office -- claude`도 됩니다. 그 컴퓨터의 터미널은 `office/t7`처럼 부르고, `hc read office/t7`도 로컬처럼 동작합니다.
 
-`herdr-link status`는 이 컴퓨터의 상태를 보여 주고, `herdr-link off`는 `on`을 되돌립니다. `hc machine ls`로 추가한 컴퓨터를 보고 `hc machine rm <이름>`으로 뺍니다.
+`herdr-link status`는 이 컴퓨터의 상태를 보여 줍니다. `herdr-link off`는 `on`을 되돌리고 코드도 버리므로, 그 코드를 가진 컴퓨터는 더 이상 들어오지 못하고 다음 `on`은 새 코드를 만듭니다. `hc machine ls`로 추가한 컴퓨터를 보고 `hc machine rm <이름>`으로 뺍니다.
 
 **동작 방식과 접속할 수 있는 기기**
 
 - `on`은 `127.0.0.1:47711`에서만 연결을 받는 작은 중계 프로그램을 띄웁니다. 컴퓨터 안에서만 받으므로 OS 방화벽이 허용을 묻지 않습니다. 재시작 뒤에도 돌도록 등록하고(macOS는 LaunchAgent, Windows는 시작프로그램), `tailscale serve` 규칙을 추가합니다. 그러면 이 컴퓨터의 Tailscale 주소 47710번으로 오는 연결을 Tailscale이 받아 중계 프로그램에 넘깁니다. 집이나 회사 네트워크에는 아무것도 열리지 않습니다.
-- 중계 프로그램은 연결마다 Tailscale에 누가 걸었는지 묻습니다(`tailscale whois`). 이 컴퓨터와 **같은 Tailscale 사용자**로 로그인한 기기만 받고, 태그가 붙은 기기(서버), 공유받은 기기, 확인할 수 없는 연결은 거부합니다. 통과하면 그 연결에 `herdr-core connect`를 실행합니다. herdr가 ssh로 붙을 때 실행하는 것과 같습니다.
-- 따라서 내 Tailscale 계정으로 로그인한 기기는 `herdr-link`가 켜진 컴퓨터의 터미널을 조종할 수 있습니다. 그 계정에는 믿는 기기만 두고, 원하지 않는 컴퓨터에서는 `herdr-link off`를 실행하세요.
-- `add`는 그 컴퓨터를 herdr에 `--via` 명령(`node ~/.local/bin/herdr-link dial <호스트>`)으로 저장합니다. herdr-core가 ssh 없이 컴퓨터에 붙을 때 쓰라고 제공하는 방법입니다.
+- 중계 프로그램은 연결마다 Tailscale에 누가 걸었는지 묻습니다(`tailscale whois`). 이 컴퓨터와 **같은 Tailscale 사용자**로 로그인한 기기만 받고, 태그가 붙은 기기(서버), 공유받은 기기, 확인할 수 없는 연결은 거부합니다. 그다음 거는 쪽이 **이 컴퓨터의 코드**를 내야 합니다. 둘 다 통과해야 그 연결에 `herdr-core connect`를 실행합니다. herdr가 ssh로 붙을 때 실행하는 것과 같습니다.
+- 따라서 `herdr-link`가 켜진 컴퓨터의 터미널을 조종하려면 내 Tailscale 계정과 코드가 둘 다 있어야 합니다. 코드는 양쪽 컴퓨터의 `~/.config/herdr-nagne/link.json`에 본인만 읽을 수 있게 저장되고, Tailscale 암호화 안에서만 오갑니다.
+- `add`는 그 컴퓨터를 herdr에 `--via` 명령(`node ~/.local/bin/herdr-link dial <호스트>`)으로 저장합니다. herdr-core가 ssh 없이 컴퓨터에 붙을 때 쓰라고 제공하는 방법입니다. 상대 컴퓨터의 주소는 Tailscale의 기기 목록에서 가져오므로, 그 이름이 이 컴퓨터의 DNS에서 풀리지 않아도 됩니다.
+- 중계 프로그램은 그 컴퓨터에 로그인해야 뜹니다. 아무도 로그인하지 않은 재부팅 직후나 잠자기 중에는 닿지 않습니다. 멀리서 쓸 컴퓨터는 자동 로그인과 잠자기 방지를 해 두세요.
 
-macOS에서 시험했습니다. Windows 쪽(시작프로그램 등록, 경로)은 작성만 하고 아직 시험하지 못했습니다.
+양쪽 kit 버전이 같아야 합니다(0.6.0에서 서로 주고받는 내용이 바뀌었습니다). Windows를 거는 쪽으로, 그리고 한 Windows 컴퓨터 안에서 양쪽을 모두 시험했습니다. 이 버전의 macOS 쪽(LaunchAgent, `tailscale serve`)은 코드 추가 전에 macOS에서 시험한 이전 코드 그대로입니다.
 
 **휴대폰**: herdr 휴대폰 앱은 각 컴퓨터에 ssh로만 붙습니다. 그래서 `herdr-link`로는 휴대폰을 연결할 수 없습니다. 휴대폰 앱을 쓰려면 그 컴퓨터에 Tailscale로 닿는 ssh 서버가 있어야 합니다(macOS는 원격 로그인, Linux는 sshd나 Tailscale SSH).
 

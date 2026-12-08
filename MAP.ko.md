@@ -37,6 +37,8 @@ herdr-nagne-custom/
 ├── package.json           npx 실행 진입점, 배포 파일 목록, "testedWith" (herdr-app, hc)
 ├── scripts/
 │   ├── compat-check.js    herdr 업데이트 후 점검: mod 로드, 명령과 hc 옵션이 그대로 있는지
+│   ├── test-agent-hook.js nagne-agent-hook 테스트 (herdr-core 실행 중이어야 함, 가짜 터미널 이름으로만 기록)
+│   ├── test-link.js       herdr-link 중계·연결 테스트 (한 컴퓨터 안에서, Tailscale 전달과 herdr-core는 대역)
 │   ├── export.sh          이 PC → 저장소 (프로젝트 경로는 ~/Projects로 바꿔 저장)
 │   ├── paths.sh           export.sh가 쓰는 경로와 mod 목록
 │   └── demo/              stage.js: 별도 데모 창·코어에 스크린샷 장면을 꾸밈.
@@ -137,9 +139,9 @@ herdr의 `~/.config/herdr-app/shared.json`에 저장됩니다. 설치·내보내
 ```
  이 컴퓨터                                             집·회사 컴퓨터 (같은 Tailscale 사용자)
                                                       herdr-link on:
- herdr-link add <이름> <호스트>                          tailscale serve :47710 (tailnet만)
+ herdr-link add <이름> <호스트> <코드>                   tailscale serve :47710 (tailnet만)
    hc machine add --via                                   → 127.0.0.1:47711 중계 프로그램 (로그인 시 실행)
-     'node herdr-link dial <호스트>'  ──Tailscale──►      → tailscale whois: 같은 사용자? 아니면 거부
+     'node herdr-link dial <호스트>'  ──Tailscale──►      → tailscale whois: 같은 사용자? on이 출력한 코드? 아니면 거부
                                                           → herdr-core connect
  herdr 창: <이름> 컴퓨터의 Space와 터미널  ◄────────  에이전트는 그쪽에서 실행, <이름>/t7로 부름
 ```

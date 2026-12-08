@@ -57,6 +57,8 @@ herdr-nagne-custom/
 ├── package.json               npx entry point, the files it ships, and "testedWith" (herdr-app, hc)
 ├── scripts/
 │   ├── compat-check.js        after a herdr update: do the mods load, do the commands and hc options still exist
+│   ├── test-agent-hook.js     tests nagne-agent-hook (needs a running herdr-core; writes under a made-up terminal)
+│   ├── test-link.js           tests herdr-link's bridge and dial on one computer, with stand-ins for Tailscale's forwarding and herdr-core
 │   ├── export.sh              this machine -> repo (writes the projects root back as ~/Projects)
 │   ├── paths.sh               shared paths and the list of mods, sourced by export.sh
 │   └── demo/                  stage.js sets up the screenshot scene in a separate demo window and core;
@@ -177,9 +179,9 @@ Shared state lives in herdr's `~/.config/herdr-app/shared.json`. The scripts nev
 ```
  this computer                                        home / office computer (same Tailscale user)
                                                       herdr-link on:
- herdr-link add <name> <host>                           tailscale serve :47710 (tailnet only)
+ herdr-link add <name> <host> <code>                    tailscale serve :47710 (tailnet only)
    hc machine add --via                                   → bridge on 127.0.0.1:47711 (login item)
-     'node herdr-link dial <host>'  ──Tailscale──►        → tailscale whois: same user? else refuse
+     'node herdr-link dial <host>'  ──Tailscale──►        → tailscale whois: same user? and the code `on` printed? else refuse
                                                           → herdr-core connect
  herdr window: spaces and terminals on <name>  ◄────  agents run there; addressed as <name>/t7
 ```

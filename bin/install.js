@@ -388,6 +388,11 @@ const onPath = (process.env.PATH || "").split(path.delimiter)
   .some((p) => path.resolve(p).toLowerCase() === path.resolve(BIN).toLowerCase());
 
 const steps = [];
+// A bridge that `herdr-link on` started keeps running the old file until it is started again.
+const linkOn = fs.existsSync(process.platform === "darwin"
+  ? path.join(HOME, "Library", "LaunchAgents", "dev.herdr-nagne.link.plist")
+  : path.join(process.env.APPDATA ?? "", "Microsoft", "Windows", "Start Menu", "Programs", "Startup", "herdr-link.vbs"));
+if (linkOn && changedNames.includes("herdr-link")) steps.push("herdr-link changed and is on here: run  herdr-link on  again, so the running bridge is the new one (0.6.0: the computers you added need its code)");
 if (keysTodo) steps.push(`Add the bindings: run again with --keys (herdr's keys.json${process.platform === "win32" ? ", and Ctrl+V image paste in Claude Code" : ""}), or copy keys.snippet.json into ${KEYS} by hand`);
 if (!opt.root && !keptRoot) steps.push(`Set your projects folder: run again with --projects-root <dir> (now ${root})`);
 steps.push(`Switch layout: ${process.platform === "darwin" ? "Cmd+Shift+L" : "Ctrl+Shift+L"}, or  herdr-app do layout.switch '{"name":"supervisor"}'`);

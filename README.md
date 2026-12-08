@@ -274,22 +274,23 @@ Claude Code only, for now. Codex has no SessionEnd hook and asks you to trust ea
 
 ## Other computers over Tailscale
 
-With [Tailscale](https://tailscale.com) on your computers (same account), herdr on one can run and show agents on another. `herdr-link`, installed with the kit, connects them **without an ssh server**: no Remote Login on macOS, no OpenSSH Server on Windows, no keys or passwords.
+With [Tailscale](https://tailscale.com) on your computers (same account), herdr on one can run and show agents on another. `herdr-link`, installed with the kit, connects them **without an ssh server**: no Remote Login on macOS, no OpenSSH Server on Windows, no keys or passwords, only a code that one computer prints and the other is given once.
 
-1. **On each computer you want to reach**: `herdr-link on` (Git Bash on Windows). It prints the line for step 2.
-2. **On the computer you sit at**: `herdr-link add <name> <tailscale-name>`, for example `herdr-link add office bob-office-pc`. Do it on both computers to control each from the other.
+1. **On the computer you want to reach** (say the Mac at home): `herdr-link on` (Git Bash on Windows). It prints the line for step 2, with that computer's code in it. Send the line to yourself; whoever has it can use the terminals there.
+2. **On the computer you sit at** (say the PC at the office): paste that line with a name of your choice, `herdr-link add <name> <tailscale-name> <code>`, for example `herdr-link add home my-mac 3fK…`. It asks the other computer first and adds it to herdr only when it is let in. One direction is enough: the computer you sit at needs no `herdr-link on`, and nothing can reach it.
 3. **Use it**: in herdr, open a new space on that machine and click through its terminals like local ones, or run `hc run --on office -- claude`. Its terminals are addressed as `office/t7`, so `hc read office/t7` works like a local one.
 
-`herdr-link status` shows what is on here. `herdr-link off` undoes `on`. `hc machine ls` lists the machines you added and `hc machine rm <name>` forgets one.
+`herdr-link status` shows what is on here. `herdr-link off` undoes `on` and throws the code away, so computers that had it are no longer let in; the next `on` makes a new one. `hc machine ls` lists the machines you added and `hc machine rm <name>` forgets one.
 
 **How it works, and who gets in**
 
 - `on` starts a small bridge that listens on `127.0.0.1:47711` only (so the OS firewall has nothing to ask), keeps it running after a restart (a LaunchAgent on macOS, a Startup item on Windows), and adds a `tailscale serve` rule: Tailscale itself accepts connections to port 47710 on this computer's tailnet address and hands them to the bridge. Nothing listens on your home or office network.
-- For each connection the bridge asks Tailscale who is calling (`tailscale whois`). It lets in only devices signed in as **the same Tailscale user** as this computer, and refuses tagged devices (servers), shared-in devices and anything it can't identify. Then it runs `herdr-core connect` for that connection, the same thing herdr runs over ssh.
-- So any device signed in to your Tailscale account can drive the terminals of a computer where `herdr-link` is on. Keep that account's devices to the ones you trust, and run `herdr-link off` where you don't want this.
-- `add` saves the machine in herdr as a `--via` command (`node ~/.local/bin/herdr-link dial <host>`), the hook herdr-core offers for reaching a machine without ssh.
+- For each connection the bridge asks Tailscale who is calling (`tailscale whois`). It lets in only devices signed in as **the same Tailscale user** as this computer, and refuses tagged devices (servers), shared-in devices and anything it can't identify. The caller must then give **this computer's code**. Only after both does it run `herdr-core connect` for that connection, the same thing herdr runs over ssh.
+- So a device needs both your Tailscale account and the code to drive the terminals of a computer where `herdr-link` is on. The code is kept in `~/.config/herdr-nagne/link.json` on both computers, readable by you only, and travels inside Tailscale's encryption.
+- `add` saves the machine in herdr as a `--via` command (`node ~/.local/bin/herdr-link dial <host>`), the hook herdr-core offers for reaching a machine without ssh. The other computer's address comes from Tailscale's own device list, so its name need not resolve in this computer's DNS.
+- The bridge starts when you log in to that computer. After a restart nobody has logged in to, or while it sleeps, it cannot be reached: let a computer you reach from afar log in by itself and stay awake.
 
-Tested on macOS; the Windows side (Startup item, paths) is written but not yet tested.
+Both ends need the same kit version (0.6.0 changed what they say to each other). Tested on Windows as the calling side, and with both ends on one Windows computer; the macOS side of this version (LaunchAgent, `tailscale serve`) is the earlier code, tested on macOS before the code was added.
 
 **Phone**: herdr's phone app connects to each computer by ssh only, so `herdr-link` does not cover it. To use the phone app, that computer needs an ssh server reachable over Tailscale (macOS: Remote Login; Linux: sshd or Tailscale SSH).
 
