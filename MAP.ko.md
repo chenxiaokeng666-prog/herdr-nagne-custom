@@ -39,6 +39,7 @@ herdr-nagne-custom/
 │   ├── compat-check.js    herdr 업데이트 후 점검: mod 로드, 명령과 hc 옵션이 그대로 있는지
 │   ├── test-agent-hook.js nagne-agent-hook 테스트 (herdr-core 실행 중이어야 함, 가짜 터미널 이름으로만 기록)
 │   ├── test-link.js       herdr-link 중계·연결 테스트 (한 컴퓨터 안에서, Tailscale 전달과 herdr-core는 대역)
+│   ├── test-hw.sh         hw의 따옴표 인식 명령어 나누기 테스트 (가짜 hc 사용, herdr-core 불필요)
 │   ├── export.sh          이 PC → 저장소 (프로젝트 경로는 ~/Projects로 바꿔 저장)
 │   ├── paths.sh           export.sh가 쓰는 경로와 mod 목록
 │   └── demo/              stage.js: 별도 데모 창·코어에 스크린샷 장면을 꾸밈.
