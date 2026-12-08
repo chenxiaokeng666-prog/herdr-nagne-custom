@@ -45,9 +45,9 @@ So do the **subagents Claude Code runs inside itself** (its Agent tool). They ha
 
 ### Status bar: usage, Resume, Workers
 
-![Status bar: a Resume chip with its x, Claude and Codex usage, the Workers 2 toggle](docs/status-bar.png)
+![Status bar: a Resume chip with its x, Claude and Codex usage bars, the Workers 2 toggle](docs/status-bar.png)
 
-The `status-plus` mod adds a **usage chip per provider**: a dot in the provider's color (Claude clay, Codex green, Grok black, or white in a dark theme, OpenRouter indigo), its name, then each limit as a label and the share used. Claude and Codex show the 5-hour and weekly limits (Claude adds one for each model with its own weekly limit, such as Fable, named in the model's color), OpenRouter shows the key's credit, and Grok shows what its CLI reports. Codex's limits are named from their length, so an account with a weekly limit only shows one weekly number. A number turns yellow from 80% and red and bold from 90%, and the weekly one shows when it resets. Numbers and reset times are in the terminal's font (`"font"` in herdr's `settings.json`), so the digits keep their width as they change. Hover a chip for the pace: how much of each window's time is gone, and when it would run out if that is before the reset. The labels follow the computer's display language (English, Korean). Usage is asked again every five minutes, and within 30 seconds after a CLI signs in as someone else or a limit resets. The **Resume N agents** chip appears after a reboot ([below](#resume-after-a-reboot)); its **×** dismisses them all.
+The `status-plus` mod adds a **usage chip per provider**: a dot in the provider's color (Claude clay, Codex green, Grok black, or white in a dark theme, OpenRouter indigo), its name, then each limit as a label, a bar and the share used. Claude and Codex show the 5-hour and weekly limits (Claude adds one for each model with its own weekly limit, such as Fable, with its bar in the model's color), OpenRouter shows the key's credit, and Grok shows what its CLI reports. Codex's limits are named from their length, so an account with a weekly limit only shows one weekly bar. A bar is in its provider's color, turns yellow from 80% and red from 90%, where the number also turns bold; the weekly one shows when it resets. Numbers and reset times are in the terminal's font (`"font"` in herdr's `settings.json`), so the digits keep their width as they change. Hover a chip for the pace: how much of each window's time is gone, and when it would run out if that is before the reset. The labels follow the computer's display language (English, Korean). Usage is asked again every five minutes, and within 30 seconds after a CLI signs in as someone else or a limit resets. The **Resume N agents** chip appears after a reboot ([below](#resume-after-a-reboot)); its **×** dismisses them all.
 
 ### Providers window
 
@@ -248,14 +248,14 @@ The file keeps one provider per line, so it stays easy to edit by hand too:
 }
 ```
 
-Add `"color": "#rrggbb"` to a provider to give its dot another color.
+Add `"color": "#rrggbb"` to a provider to give its dot and bars another color.
 
 | Provider | Status bar | Login it uses | Worker template |
 |---|---|---|---|
-| Claude | 5-hour and weekly use, plus one number per model with its own weekly limit (e.g. `Fable`) | Claude Code's login (`claude`) | `explore` |
-| Codex | 5-hour and weekly use, whichever the account has | Codex CLI's login (`codex login`) | `spec-check`, `astra-review` |
+| Claude | 5-hour and weekly bars, plus a bar per model with its own weekly limit (e.g. `Fable`) | Claude Code's login (`claude`) | `explore` |
+| Codex | 5-hour and weekly bars, whichever the account has | Codex CLI's login (`codex login`) | `spec-check`, `astra-review` |
 | Grok | the plan's usage when `grok usage` can report it. Otherwise the chip says `/usage`: Grok then shows plan usage only inside grok | Grok CLI's login (`grok login`) | `grok-explore` (`--permission-mode plan`) |
-| OpenRouter | the key's credit: the share used and `$ left` when the key has a limit, else `$ used` | status bar: the file named by `keyFile`, else the variable named by `keyEnv`. Workers: opencode's own login (`opencode auth login openrouter`) | `openrouter-explore` (opencode, plan agent), model from `OPENROUTER_MODEL` or the window's Worker model, e.g. `qwen/qwen3-coder` |
+| OpenRouter | the key's credit: a bar and `$ left` when the key has a limit, else `$ used` | status bar: the file named by `keyFile`, else the variable named by `keyEnv`. Workers: opencode's own login (`opencode auth login openrouter`) | `openrouter-explore` (opencode, plan agent), model from `OPENROUTER_MODEL` or the window's Worker model, e.g. `qwen/qwen3-coder` |
 
 Keys are read when needed, never logged, and written only where you put them (the usage key file). On Windows, a variable you set after herdr started is still found, because the mod also reads your stored user variables. Workers don't inherit your shell's variables (herdr-core starts them), so OpenRouter workers rely on opencode's own login, not on `OPENROUTER_API_KEY`.
 

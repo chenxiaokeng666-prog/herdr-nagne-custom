@@ -45,9 +45,9 @@ npx github:ggleebwg-stack/herdr-nagne-custom
 
 ### 상태바: 사용량, Resume, Workers
 
-![상태바: ×가 달린 Resume 칸, Claude·Codex 사용량, Workers 2 토글](docs/status-bar.png)
+![상태바: ×가 달린 Resume 칸, Claude·Codex 사용량 막대, Workers 2 토글](docs/status-bar.png)
 
-`status-plus` mod가 **프로바이더별 사용량 칸**을 더합니다. 칸은 프로바이더 대표색 점(Claude 클레이, Codex 초록, Grok 검정·다크 테마에서는 흰색, OpenRouter 남색), 이름, 그리고 한도별 이름과 사용률로 이루어집니다. Claude·Codex는 5시간·주간 한도(Claude는 Fable처럼 주간 한도가 따로 있는 모델마다 하나 더, 이름은 그 모델 색), OpenRouter는 키 잔액, Grok은 CLI가 알려주는 값을 보여줍니다. Codex 한도는 창의 길이로 이름을 붙이므로, 주간 한도만 있는 계정은 주간 숫자 하나만 나옵니다. 숫자는 80% 이상이면 노랑, 90% 이상이면 빨강에 굵은 글씨가 되고, 주간 숫자 옆에는 초기화까지 남은 시간이 보입니다. 숫자와 남은 시간은 터미널 글꼴(herdr `settings.json`의 `"font"`)로 나와서, 값이 바뀌어도 자리 폭이 그대로입니다. 칸에 마우스를 올리면 사용 속도가 나옵니다. 창마다 시간이 얼마나 지났는지, 초기화 전에 바닥난다면 언제인지입니다. 글자는 컴퓨터 표시 언어를 따릅니다(한국어, 영어). 사용량은 5분마다 다시 조회하고, CLI 로그인 계정이 바뀌거나 한도가 초기화되면 30초 안에 다시 조회합니다. **Resume N agents** 칸은 재부팅 뒤에 나타나고([아래](#재부팅-뒤-이어가기)), **×**를 누르면 전부 넘기고 숨깁니다.
+`status-plus` mod가 **프로바이더별 사용량 칸**을 더합니다. 칸은 프로바이더 대표색 점(Claude 클레이, Codex 초록, Grok 검정·다크 테마에서는 흰색, OpenRouter 남색), 이름, 그리고 한도별 이름·막대·사용률로 이루어집니다. Claude·Codex는 5시간·주간 한도(Claude는 Fable처럼 주간 한도가 따로 있는 모델마다 하나 더, 막대는 그 모델 색), OpenRouter는 키 잔액, Grok은 CLI가 알려주는 값을 보여줍니다. Codex 한도는 창의 길이로 이름을 붙이므로, 주간 한도만 있는 계정은 주간 막대 하나만 나옵니다. 막대는 프로바이더 대표색이고 80% 이상이면 노랑, 90% 이상이면 빨강이 되며, 90%부터는 숫자도 굵어집니다. 주간 막대 옆에는 초기화까지 남은 시간이 보입니다. 숫자와 남은 시간은 터미널 글꼴(herdr `settings.json`의 `"font"`)로 나와서, 값이 바뀌어도 자리 폭이 그대로입니다. 칸에 마우스를 올리면 사용 속도가 나옵니다. 창마다 시간이 얼마나 지났는지, 초기화 전에 바닥난다면 언제인지입니다. 글자는 컴퓨터 표시 언어를 따릅니다(한국어, 영어). 사용량은 5분마다 다시 조회하고, CLI 로그인 계정이 바뀌거나 한도가 초기화되면 30초 안에 다시 조회합니다. **Resume N agents** 칸은 재부팅 뒤에 나타나고([아래](#재부팅-뒤-이어가기)), **×**를 누르면 전부 넘기고 숨깁니다.
 
 ### Providers 창
 
@@ -233,14 +233,14 @@ herdr는 워커를 제한하지 않습니다. `hc run`은 평범한 터미널 �
 }
 ```
 
-프로바이더에 `"color": "#rrggbb"`를 넣으면 그 칸의 점 색을 바꿀 수 있습니다.
+프로바이더에 `"color": "#rrggbb"`를 넣으면 그 칸의 점과 막대 색을 바꿀 수 있습니다.
 
 | 프로바이더 | 상태바 | 쓰는 로그인 | 워커 템플릿 |
 |---|---|---|---|
-| Claude | 5시간·주간 사용률, 주간 한도가 따로 있는 모델마다 하나 더(예: `Fable`) | Claude Code 로그인 | `explore` |
-| Codex | 5시간·주간 사용률(계정에 있는 한도만) | Codex CLI 로그인 | `spec-check`, `astra-review` |
+| Claude | 5시간·주간 막대, 주간 한도가 따로 있는 모델마다 막대 하나 더(예: `Fable`) | Claude Code 로그인 | `explore` |
+| Codex | 5시간·주간 막대(계정에 있는 한도만) | Codex CLI 로그인 | `spec-check`, `astra-review` |
 | Grok | `grok usage`가 값을 주면 표시, 아니면 `/usage` 안내(그때는 grok 안에서만 구독 사용량을 볼 수 있음) | Grok CLI 로그인(`grok login`) | `grok-explore` (plan 모드) |
-| OpenRouter | 키 잔액(한도가 있으면 사용률과 `$ left`, 없으면 `$ used`) | 상태바: `keyFile`의 파일, 없으면 `keyEnv`의 환경변수. 워커: opencode 자체 로그인(`opencode auth login openrouter`) | `openrouter-explore` (opencode, plan 에이전트). 모델은 `OPENROUTER_MODEL` 또는 창의 Worker model(예: `qwen/qwen3-coder`) |
+| OpenRouter | 키 잔액(한도가 있으면 막대와 `$ left`, 없으면 `$ used`) | 상태바: `keyFile`의 파일, 없으면 `keyEnv`의 환경변수. 워커: opencode 자체 로그인(`opencode auth login openrouter`) | `openrouter-explore` (opencode, plan 에이전트). 모델은 `OPENROUTER_MODEL` 또는 창의 Worker model(예: `qwen/qwen3-coder`) |
 
 키는 필요할 때 읽고, 기록하지 않으며, 사용자가 넣은 곳(사용량 키 파일)에만 저장합니다. Windows에서는 herdr를 켠 뒤에 설정한 환경변수도 찾습니다. mod가 사용자 환경변수 저장값까지 읽기 때문입니다. 워커는 herdr-core가 띄우므로 내 셸의 환경변수를 물려받지 않습니다. 그래서 OpenRouter 워커는 `OPENROUTER_API_KEY`가 아니라 opencode 자체 로그인을 씁니다.
 

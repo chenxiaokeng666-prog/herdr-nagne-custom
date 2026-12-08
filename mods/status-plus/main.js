@@ -17,7 +17,7 @@ const REFRESH_MS = 5 * 60 * 1000;
 // window whose reset time has passed. The check reads local files only.
 const CHECK_MS = 30 * 1000;
 const REFRESH_SPIN_MS = 700;
-// Bump when fetchUsage starts returning different windows, so an update asks again
+// Bump when fetchUsage starts returning different bars, so an update asks again
 // instead of showing a cached answer without them until the next refresh.
 const USAGE_SHAPE = 4;
 const HOUR = 3600 * 1000;
@@ -30,12 +30,12 @@ const SESSIONS = `${DIR}/sessions`;
 const SHELL = /^(powershell|pwsh|cmd|bash|zsh|fish|sh|dash|ksh|nu)(\.exe)?$/i;
 const SCAN_MS = 30 * 1000;
 const NAMES = { claude: "Claude", codex: "Codex", grok: "Grok", openrouter: "OpenRouter" };
-// Each provider's dot in its brand color: Claude clay, Codex OpenAI green, Grok xAI
+// Each provider's dot and bars in its brand color: Claude clay, Codex OpenAI green, Grok xAI
 // black ("fg" follows the theme, so it stays visible in a dark one), OpenRouter indigo.
 // providers.json can set its own: "color": "#rrggbb".
 const BRAND = { claude: "#d97757", codex: "#10a37f", grok: "fg", openrouter: "#6467f2" };
-// A model with its own window (Claude's weekly_scoped limits) is named in its own color, matched
-// against the window's label.
+// A model with its own bar (Claude's weekly_scoped limits) is drawn in its own color, matched
+// against the bar's label; any other bar uses the provider's.
 const MODEL_COLOR = [[/fable|mythos/i, "#7c4ddb"], [/opus/i, "#b5532f"], [/sonnet/i, "#2f6fde"], [/haiku/i, "#3fae86"]];
 // The few words the chips show, in this computer's interface language (see uiLanguage).
 const TEXT = {
@@ -153,7 +153,7 @@ const PROVIDERS = {
       ["5h", d.five_hour?.utilization, Date.parse(d.five_hour?.resets_at), 5 * HOUR],
       ["wk", d.seven_day?.utilization, Date.parse(d.seven_day?.resets_at), 7 * DAY],
       // A model with its own weekly limit (e.g. Fable) comes as a "weekly_scoped" entry in
-      // `limits`; each one gets a window after wk, labeled with the model's name.
+      // `limits`; each one gets a bar after wk, labeled with the model's name.
       ...(Array.isArray(d.limits) ? d.limits : [])
         .filter((l) => l?.kind === "weekly_scoped" && l.scope?.model?.display_name)
         .map((l) => [l.scope.model.display_name, l.percent, Date.parse(l.resets_at), 7 * DAY]),
@@ -171,7 +171,7 @@ const PROVIDERS = {
     },
     windows: (d) => [codexWindow(d.rate_limit?.primary_window, "5h"), codexWindow(d.rate_limit?.secondary_window, "wk")],
   },
-  // OpenRouter credits for the key: the share used when the key has a limit, else the amount spent.
+  // OpenRouter credits for the key: a bar when the key has a limit, else the amount spent.
   openrouter: {
     url: "https://openrouter.ai/api/v1/key",
     async headers(cfg) {
@@ -443,19 +443,20 @@ export default class StatusPlus extends View {
     return key ? `${key}  commands` : "commands";
   }
 
-  // One provider's chip: a dot in its color, its name, then each window as a label and the share
-  // used. A model's own window is named in the model's color. The number turns yellow from 80%
-  // and red and bold from 90%. Numbers and reset times are in the terminal's font (settings.json
-  // "font"): fixed-width digits do not shift as they change. How fast the window is
-  // being used is in the tooltip.
+  // One provider's chip: a dot in its color, its name, then each window as a label, a bar and the
+  // share used. A bar is in the provider's color (a model's own bar in the model's), yellow from
+  // 80% and red from 90%, where the number also turns bold. Numbers and reset times are in the
+  // terminal's font (settings.json "font"): fixed-width digits do not shift as they change. How
+  // fast the window is being used is in the tooltip.
   quota(t, key, name, cfg) {
     const u = this.usage[key];
+    const BAR = 32;
     const mono = settings().font_family;
     const figure = () => typeof mono === "string" && mono ? div().font_family(mono) : div();
     const own = /^#[0-9a-f]{6}$/i.test(cfg?.color ?? "") ? cfg.color : BRAND[key] ?? "fg";
     const brand = own === "fg" ? t.foreground : own === "muted" ? t.muted : own;
-    const tint = (label) => MODEL_COLOR.find(([re]) => re.test(label))?.[1] ?? t.foreground;
-    const level = (used) => used >= 90 ? t.ansi1 : used >= 80 ? t.ansi3 : t.foreground;
+    const tint = (label) => MODEL_COLOR.find(([re]) => re.test(label))?.[1] ?? brand;
+    const fill = (used, label) => used >= 90 ? t.ansi1 : used >= 80 ? t.ansi3 : tint(label);
     let body, tip;
     if (!u) {
       body = [div().text_color(t.foreground).child("…")];
@@ -470,9 +471,11 @@ export default class StatusPlus extends View {
       const pct = (w) => Math.min(100, Math.max(0, Math.round(w.used)));
       body = u.windows.map((w) => {
         const used = pct(w);
-        return h_flex().gap(4).items_baseline()
-          .child(div().text_color(tint(w.label)).child(labelOf(w)))
-          .child(figure().text_color(level(used)).when(used >= 90, (el) => el.font_semibold()).child(`${used}%`))
+        return h_flex().gap(5).items_center()
+          .child(div().text_color(t.foreground).child(labelOf(w)))
+          .child(div().w(BAR).h(7).rounded(4).flex_none().bg(t.border).overflow_hidden()
+            .child(div().h(7).rounded(4).w(Math.max(used > 0 ? 3 : 0, Math.round((BAR * used) / 100))).bg(fill(used, w.label))))
+          .child(figure().text_color(t.foreground).when(used >= 90, (el) => el.font_semibold()).child(`${used}%`))
           .when(w.label === "wk" && Number.isFinite(w.resetsAt), (el) => el.child(figure().text_color(t.foreground).child(say.left(untilText(w.resetsAt)))));
       });
       if (u.note) body.push(div().text_color(t.foreground).child(u.note));
